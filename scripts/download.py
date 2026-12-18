@@ -15,12 +15,21 @@ import urllib.request
 from pathlib import Path
 
 USER_AGENT = "LLM-Local-Downloader/0.1"
+OPENER = urllib.request.build_opener()
+
+
+def configure_proxy(no_proxy: bool) -> None:
+    global OPENER
+    if no_proxy:
+        OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    else:
+        OPENER = urllib.request.build_opener()
 
 
 def probe_url(url: str, timeout: int = 20) -> tuple[int, bool]:
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with OPENER.open(req, timeout=timeout) as resp:
             size = int(resp.headers.get("Content-Length") or 0)
             accept_ranges = "bytes" in (resp.headers.get("Accept-Ranges") or "").lower()
             if size > 0:
@@ -31,7 +40,7 @@ def probe_url(url: str, timeout: int = 20) -> tuple[int, bool]:
     req = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with OPENER.open(req, timeout=timeout) as resp:
         cr = resp.headers.get("Content-Range") or ""
         if "/" in cr:
             total = int(cr.split("/")[-1])
@@ -73,7 +82,7 @@ def download_chunk(
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with OPENER.open(req, timeout=60) as resp:
                 if resp.status not in (200, 206):
                     raise RuntimeError(f"HTTP {resp.status}")
                 mode = "ab" if existing > 0 else "wb"
@@ -104,7 +113,7 @@ def download_single(url: str, dest: Path, total: int) -> None:
     req = urllib.request.Request(url, headers=headers)
     t0 = time.time()
     done = existing
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with OPENER.open(req, timeout=60) as resp:
         mode = "ab" if existing > 0 and resp.status == 206 else "wb"
         if mode == "wb":
             done = 0
@@ -216,7 +225,9 @@ def main() -> int:
     parser.add_argument("--url", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--no-proxy", action="store_true")
     args = parser.parse_args()
+    configure_proxy(args.no_proxy)
     try:
         download_file(args.url, Path(args.out), threads=args.threads)
         return 0

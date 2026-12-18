@@ -34,7 +34,7 @@ if (-not (Test-Path $ModelPath)) {
 
 $ArgsList = @(
     "-m", $ModelPath,
-    "--alias", $Alias,
+    "--alias", "$Alias,active",
     "--host", "127.0.0.1",
     "--port", "$Port",
     "-ngl", "99",
@@ -47,9 +47,9 @@ $ArgsList = @(
 )
 
 if ($Think) {
-    $ArgsList += @("--reasoning-format", "deepseek")
+    $ArgsList += @("--reasoning", "on", "--reasoning-format", "deepseek")
 } else {
-    $ArgsList += @("--reasoning-budget", "0")
+    $ArgsList += @("--reasoning", "off")
 }
 
 if ($ApiKey -ne "") {
