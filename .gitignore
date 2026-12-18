@@ -1,0 +1,30 @@
+# Local data, models, runtimes & secrets
+data/
+!data/.gitkeep
+*.gguf
+*.bin
+*.safetensors
+*.part*
+*.downloading
+*.merging
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+
+# Build & tool artifacts
+bin/
+dist/
+build/
+target/
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,78 @@
+{
+  "version": "0.1.0",
+  "data_dir": "./data",
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "active_model_alias": "active"
+  },
+  "mirrors": {
+    "active": "modelscope",
+    "sources": [
+      {
+        "id": "modelscope",
+        "name": "ModelScope 魔搭（国内优先）",
+        "model_base_url": "https://modelscope.cn/models",
+        "enabled": true
+      },
+      {
+        "id": "hf-mirror",
+        "name": "HF-Mirror 国内镜像",
+        "model_base_url": "https://hf-mirror.com",
+        "enabled": true
+      },
+      {
+        "id": "huggingface",
+        "name": "Hugging Face 官方源",
+        "model_base_url": "https://huggingface.co",
+        "enabled": true
+      }
+    ]
+  },
+  "runtimes": {
+    "llama_cpp": {
+      "version": "b13435",
+      "backend": "cuda-13.5",
+      "binary": "./data/runtimes/llama.cpp/llama-server.exe",
+      "internal_port": 18080
+    }
+  },
+  "models": [
+    {
+      "id": "qwen3.5-9b",
+      "name": "Qwen3.5-9B",
+      "category": "llm",
+      "engine": "llama_cpp",
+      "file": "./data/models/gguf/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "quant": "UD-Q4_K_XL",
+      "vram_estimate_gb": 6.5,
+      "defaults": {
+        "ctx_size": 32768,
+        "gpu_layers": 99,
+        "flash_attn": true,
+        "kv_cache_type": "q8_0",
+        "jinja": true,
+        "thinking": false
+      }
+    },
+    {
+      "id": "qwen3-14b",
+      "name": "Qwen3-14B",
+      "category": "llm",
+      "engine": "llama_cpp",
+      "file": "./data/models/gguf/Qwen3-14B-UD-Q4_K_XL.gguf",
+      "repo": "unsloth/Qwen3-14B-GGUF",
+      "quant": "UD-Q4_K_XL",
+      "vram_estimate_gb": 10.2,
+      "defaults": {
+        "ctx_size": 16384,
+        "gpu_layers": 99,
+        "flash_attn": true,
+        "kv_cache_type": "q8_0",
+        "jinja": true,
+        "thinking": true
+      }
+    }
+  ]
+}
