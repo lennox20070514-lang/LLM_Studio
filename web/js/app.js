@@ -50,6 +50,10 @@ function showToast(text) {
   }, 2400);
 }
 
+const COPY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="4" width="11" height="13" rx="2.5"/><path d="M15 17v1a2.5 2.5 0 0 1-2.5 2.5h-6A2.5 2.5 0 0 1 4 18V9.5A2.5 2.5 0 0 1 6.5 7H9"/></svg>';
+const CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+const TRASH_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6"/><path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+
 async function copyText(text, btnEl, toastMsg = '已复制') {
   try {
     await navigator.clipboard.writeText(text);
@@ -62,12 +66,12 @@ async function copyText(text, btnEl, toastMsg = '已复制') {
     ta.remove();
   }
   if (btnEl) {
-    const prev = btnEl.textContent;
+    const prevHtml = btnEl.innerHTML;
     btnEl.classList.add('copied');
-    btnEl.textContent = '已复制';
+    btnEl.innerHTML = CHECK_SVG;
     setTimeout(() => {
       btnEl.classList.remove('copied');
-      btnEl.textContent = prev;
+      btnEl.innerHTML = prevHtml;
     }, 1400);
   }
   showToast(toastMsg);
@@ -268,7 +272,7 @@ function renderKeysView() {
     const confirming = confirmingDeleteKeys.has(k.id);
     const isEditing = editingKeyId === k.id;
     const row = document.createElement('div');
-    row.className = `key-row${k.enabled ? '' : ' disabled'}`;
+    row.className = 'key-row';
     row.innerHTML = `
       <div class="key-info">
         <div class="key-title-line">
@@ -276,16 +280,16 @@ function renderKeysView() {
             isEditing
               ? `<input type="text" class="key-rename-input" data-rename-input="${k.id}" value="${k.name.replace(/"/g, '&quot;')}" maxlength="32" />
                  <button class="icon-pencil active" data-key-action="edit-name" data-id="${k.id}" title="保存" aria-label="保存名称">
-                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                   ${CHECK_SVG}
                  </button>`
               : `<span class="key-name">${k.name}</span>
                  <button class="icon-pencil" data-key-action="edit-name" data-id="${k.id}" title="修改名称" aria-label="修改名称">
                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
                  </button>`
           }
-          ${k.enabled ? '' : '<span class="badge">已暂停</span>'}
         </div>
         <div class="key-secret-line mono">
+          <button class="icon-copy" data-key-action="copy" data-id="${k.id}" title="复制 Key" aria-label="复制 Key">${COPY_SVG}</button>
           <span>${maskSecret(k.secret)}</span>
           <span>·</span>
           <span>${k.requests} 次</span>
@@ -294,12 +298,9 @@ function renderKeysView() {
         </div>
       </div>
       <div class="key-actions">
-        <button class="copy-btn" data-key-action="copy" data-id="${k.id}">复制</button>
-        <button class="switch ${k.enabled ? 'on' : ''}" data-key-action="toggle" data-id="${k.id}" title="启用 / 暂停">
-          <span class="switch-thumb"></span>
-        </button>
-        <button class="btn-danger-ghost ${confirming ? 'confirming' : ''}" data-key-action="delete" data-id="${k.id}">
-          ${confirming ? '确认删除' : '删除'}
+        <button class="icon-trash ${confirming ? 'confirming' : ''}" data-key-action="delete" data-id="${k.id}" title="${confirming ? '再点一次确认删除' : '删除 Key'}" aria-label="删除 Key">
+          ${TRASH_SVG}
+          ${confirming ? '<span class="trash-confirm-label">确认</span>' : ''}
         </button>
       </div>
     `;
@@ -672,7 +673,7 @@ function bindEvents() {
     showToast('自定义仓库解析将在下个版本开放，当前可先从预设目录下载');
   });
 
-  $$('.endpoint-card .copy-btn').forEach((btn) => {
+  $$('.endpoint-card .icon-copy').forEach((btn) => {
     btn.addEventListener('click', () => copyText(btn.dataset.copy, btn));
   });
 
@@ -766,10 +767,6 @@ function bindEvents() {
       }
     } else if (keyAction === 'copy') {
       copyText(keyObj.secret, el, '已复制 API Key');
-    } else if (keyAction === 'toggle') {
-      snap = await api.toggleKey(id);
-      renderAll();
-      showToast(keyObj.enabled ? 'Key 已暂停' : 'Key 已启用');
     } else if (keyAction === 'delete') {
       if (!confirmingDeleteKeys.has(id)) {
         confirmingDeleteKeys.add(id);
