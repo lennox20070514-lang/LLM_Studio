@@ -1060,9 +1060,28 @@ function startTelemetryLoop() {
   }, 4000);
 }
 
+function initNativeWindowControls() {
+  const enable = () => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    document.body.classList.add('native');
+  };
+  if (window.pywebview) enable();
+  window.addEventListener('pywebviewready', enable);
+
+  $('#btn-win-min')?.addEventListener('click', () => window.pywebview?.api?.minimize());
+  $('#btn-win-max')?.addEventListener('click', () => window.pywebview?.api?.toggle_maximize());
+  $('#btn-win-close')?.addEventListener('click', () => window.pywebview?.api?.close());
+  $('#topbar-drag')?.addEventListener('dblclick', () => {
+    if (document.body.classList.contains('native')) {
+      window.pywebview?.api?.toggle_maximize();
+    }
+  });
+}
+
 async function init() {
   const savedTheme = localStorage.getItem('llm_station_theme') || 'light';
   setTheme(savedTheme);
+  initNativeWindowControls();
   snap = await api.getSnapshot();
   bindEvents();
   renderAll();

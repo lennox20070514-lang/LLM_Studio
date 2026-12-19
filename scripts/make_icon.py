@@ -98,4 +98,6 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
     ico = root / "assets" / "icon.ico"
     build_ico(ico)
-    print(f"Generated {ico} ({ico.stat().st_size} bytes)")
+    png_out = root / "web" / "icon.png"
+    png_out.write_bytes(_render_icon_png(256))
+    print(f"Generated {ico} ({ico.stat().st_size} bytes) and {png_out} ({png_out.stat().st_size} bytes)")

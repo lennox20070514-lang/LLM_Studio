@@ -20,5 +20,8 @@ if (-not (Test-Path $Csc)) {
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "[3/3] Done!" -ForegroundColor Green
+Write-Host "[3/3] Refreshing Windows icon cache..." -ForegroundColor Cyan
+ie4uinit.exe -show 2>$null
+uv run python -c "import ctypes; ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)"
+
 Get-Item "$Root\LLM Station.exe" | Select-Object Name, Length, LastWriteTime

@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LLM Station · 本地 AI 工作站</title>
+  <link rel="icon" type="image/png" href="./icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet" />
@@ -13,7 +14,7 @@
   <div class="app-shell">
     <!-- Left Navigation Rail -->
     <aside class="sidebar">
-      <div class="brand">
+      <div class="brand pywebview-drag-region">
         <div class="brand-mark" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/>
@@ -52,7 +53,7 @@
 
     <!-- Main Workspace -->
     <div class="workspace">
-      <!-- Top Live Telemetry Strip -->
+      <!-- Top Live Telemetry Strip (also serves as frameless drag bar in desktop app) -->
       <header class="topbar">
         <div class="topbar-left">
           <div class="live-status" id="top-status">
@@ -62,11 +63,25 @@
           <button class="btn-subtle btn-xs hidden" id="btn-top-stop">停止</button>
         </div>
 
+        <div class="topbar-drag pywebview-drag-region" id="topbar-drag"></div>
+
         <div class="topbar-right">
           <div class="meter-pill" title="GPU 显存占用">
             <span class="meter-label">VRAM</span>
             <div class="meter-track"><div class="meter-fill" id="top-vram-bar"></div></div>
             <span class="meter-val mono" id="top-vram-val">0.8 / 12.0 GB</span>
+          </div>
+
+          <div class="win-ctrl">
+            <button class="wbtn" id="btn-win-min" title="最小化" aria-label="最小化">
+              <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6h8"/></svg>
+            </button>
+            <button class="wbtn" id="btn-win-max" title="最大化 / 还原" aria-label="最大化">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
+            </button>
+            <button class="wbtn close" id="btn-win-close" title="关闭" aria-label="关闭">
+              <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+            </button>
           </div>
         </div>
       </header>

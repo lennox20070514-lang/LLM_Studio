@@ -260,22 +260,66 @@ html, body {
 /* Topbar */
 .topbar {
   height: 54px;
-  padding: 0 28px;
+  padding: 0 20px 0 28px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-page);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   position: sticky;
   top: 0;
   z-index: 20;
+}
+
+.topbar-drag {
+  flex: 1;
+  align-self: stretch;
+  min-width: 24px;
 }
 
 .topbar-left, .topbar-right {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
+}
+
+/* Integrated frameless window controls (visible only inside native desktop app) */
+.win-ctrl {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+body.native .win-ctrl {
+  display: flex;
+}
+
+.wbtn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.wbtn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.wbtn.close:hover {
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .live-status {
