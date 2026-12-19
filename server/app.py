@@ -183,8 +183,7 @@ async def api_start_model(req: StartModelReq):
 
     prev_name = runtime.active_model_name if runtime.is_alive() else None
     swapped = [prev_name] if prev_name and prev_name != target["name"] else []
-    ctx = target["defaultCtx"]
-    db.set_setting("ctx_size", str(ctx))
+    ctx = settings["ctxSize"] or target["defaultCtx"]
 
     try:
         await asyncio.to_thread(runtime.start, target, ctx)
@@ -206,8 +205,8 @@ class ContextReq(BaseModel):
 
 @app.post("/api/models/context")
 async def api_update_context(req: ContextReq):
-    if req.ctxSize not in (4096, 8192, 16384, 32768, 65536, 131072):
-        raise HTTPException(status_code=400, detail="不支持的上下文长度")
+    if req.ctxSize < 1024 or req.ctxSize > 262144:
+        raise HTTPException(status_code=400, detail="上下文长度需在 1K – 256K 之间")
     db.set_setting("ctx_size", str(req.ctxSize))
 
     if runtime.is_alive() and runtime.active_model_id:

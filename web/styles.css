@@ -634,6 +634,172 @@ html, body {
   color: var(--accent);
 }
 
+/* Collapsible Notched Context Slider */
+.ctx-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ctx-trigger:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.ctx-trigger.open {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ctx-chevron {
+  transition: transform 0.18s ease;
+  color: var(--text-tertiary);
+}
+
+.ctx-trigger.open .ctx-chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.ctx-drawer {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: fadeSlide 0.16s ease;
+}
+
+.ctx-slider-box {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.tick-slider {
+  position: relative;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+}
+
+.tick-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  min-width: 22px;
+  pointer-events: none;
+}
+
+.tick-slider-dots {
+  position: absolute;
+  inset: 0 11px;
+  pointer-events: none;
+}
+
+.tick-dot {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--border-strong);
+  transition: background 0.12s ease;
+}
+
+.tick-dot.filled {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.tick-slider-thumb {
+  position: absolute;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: transform 0.1s ease;
+}
+
+.tick-slider.dragging .tick-slider-thumb {
+  transform: translate(-50%, -50%) scale(1.08);
+}
+
+.tick-slider-labels {
+  position: relative;
+  height: 16px;
+  margin: 0 11px;
+}
+
+.tick-label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: 0 2px;
+  transition: color 0.12s ease;
+}
+
+.tick-label:hover,
+.tick-label.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ctx-custom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ctx-custom-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ctx-num-input {
+  width: 76px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.ctx-num-input:focus {
+  border-color: var(--accent);
+}
+
 /* Benchmark Strip */
 .bench-strip {
   display: flex;

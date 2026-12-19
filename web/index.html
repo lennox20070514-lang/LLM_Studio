@@ -122,12 +122,10 @@
             <div class="control-row">
               <div class="control-group">
                 <span class="control-label">上下文</span>
-                <div class="segmented" id="ctx-segmented">
-                  <button class="seg-btn" data-ctx="8192">8K</button>
-                  <button class="seg-btn" data-ctx="16384">16K</button>
-                  <button class="seg-btn" data-ctx="32768">32K</button>
-                  <button class="seg-btn" data-ctx="65536">64K</button>
-                </div>
+                <button class="ctx-trigger mono" id="btn-ctx-toggle" aria-expanded="false">
+                  <span id="ctx-trigger-val">32K</span>
+                  <svg class="ctx-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
               </div>
 
               <div class="control-group">
@@ -136,6 +134,27 @@
                   <span class="switch-thumb"></span>
                 </button>
                 <span class="state-chip" id="thinking-state-chip">关</span>
+              </div>
+            </div>
+
+            <!-- Collapsible Notched Context Slider Panel -->
+            <div class="ctx-drawer hidden" id="ctx-drawer">
+              <div class="ctx-slider-box">
+                <div class="tick-slider" id="ctx-slider" role="slider" tabindex="0" aria-label="上下文长度">
+                  <div class="tick-slider-fill" id="ctx-slider-fill"></div>
+                  <div class="tick-slider-dots" id="ctx-slider-dots"></div>
+                  <div class="tick-slider-thumb" id="ctx-slider-thumb"></div>
+                </div>
+                <div class="tick-slider-labels mono" id="ctx-slider-labels"></div>
+              </div>
+
+              <div class="ctx-custom-row">
+                <div class="ctx-custom-input-wrap">
+                  <span class="control-label">自定义</span>
+                  <input type="number" id="input-ctx-custom" class="ctx-num-input mono" min="1" max="256" step="1" />
+                  <span class="mono muted-text">K</span>
+                </div>
+                <button class="btn-primary btn-xs" id="btn-ctx-apply">应用</button>
               </div>
             </div>
 

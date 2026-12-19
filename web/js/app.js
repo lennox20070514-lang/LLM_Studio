@@ -7,6 +7,8 @@ const CATEGORY_LABEL = {
   video: '视频'
 };
 
+const CTX_STOPS_K = [4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256];
+
 let snap = null;
 let currentView = 'models';
 let activeCategory = 'llm';
@@ -14,6 +16,8 @@ let statsMode = 'daily';
 let busyModelId = null;
 let isBenchRunning = false;
 let editingKeyId = null;
+let ctxDrawerOpen = false;
+let draftCtxK = 32;
 const confirmingDeleteKeys = new Set();
 
 const $ = (sel) => document.querySelector(sel);
@@ -189,6 +193,62 @@ function buildModelCard(m) {
   return card;
 }
 
+function fmtCtxK(ctxSize) {
+  const k = Math.round(ctxSize / 1024);
+  return `${k}K`;
+}
+
+function ctxKToRatio(k) {
+  if (k <= CTX_STOPS_K[0]) return 0;
+  const last = CTX_STOPS_K.length - 1;
+  if (k >= CTX_STOPS_K[last]) return 1;
+  for (let i = 0; i < last; i++) {
+    const a = CTX_STOPS_K[i];
+    const b = CTX_STOPS_K[i + 1];
+    if (k >= a && k <= b) {
+      return (i + (k - a) / (b - a)) / last;
+    }
+  }
+  return 0;
+}
+
+function renderCtxSlider() {
+  const slider = $('#ctx-slider');
+  const fill = $('#ctx-slider-fill');
+  const thumb = $('#ctx-slider-thumb');
+  const dotsEl = $('#ctx-slider-dots');
+  const labelsEl = $('#ctx-slider-labels');
+
+  const ratio = ctxKToRatio(draftCtxK);
+  const pct = (ratio * 100).toFixed(3);
+  thumb.style.left = `calc(11px + (100% - 22px) * ${ratio})`;
+  fill.style.width = `calc(22px + (100% - 22px) * ${ratio})`;
+
+  const last = CTX_STOPS_K.length - 1;
+  dotsEl.innerHTML = CTX_STOPS_K.map((stop, idx) => {
+    const pos = (idx / last) * 100;
+    const isFilled = stop < draftCtxK;
+    return `<span class="tick-dot${isFilled ? ' filled' : ''}" style="left:${pos}%"></span>`;
+  }).join('');
+
+  labelsEl.innerHTML = CTX_STOPS_K.map((stop, idx) => {
+    const pos = (idx / last) * 100;
+    const isActive = stop === draftCtxK;
+    return `<span class="tick-label${isActive ? ' active' : ''}" data-stop-k="${stop}" style="left:${pos}%">${stop}K</span>`;
+  }).join('');
+
+  const inp = $('#input-ctx-custom');
+  if (document.activeElement !== inp) {
+    inp.value = String(draftCtxK);
+  }
+
+  const currentK = Math.round(snap.activeConfig.ctxSize / 1024);
+  const applyBtn = $('#btn-ctx-apply');
+  applyBtn.disabled = Boolean(busyModelId) || draftCtxK === currentK;
+  applyBtn.textContent = busyModelId ? '应用中…' : '应用';
+  slider.setAttribute('aria-valuenow', String(draftCtxK));
+}
+
 function renderModelsView() {
   const sm = snap.smartModality;
   const smSw = $('#toggle-smart-modality');
@@ -207,11 +267,19 @@ function renderModelsView() {
 
   if (isLlm) {
     const activeLlm = getRunningModels('llm')[0];
-    $$('#ctx-segmented .seg-btn').forEach((btn) => {
-      const val = Number(btn.dataset.ctx);
-      btn.classList.toggle('active', val === snap.activeConfig.ctxSize);
-      btn.disabled = !activeLlm || Boolean(busyModelId);
-    });
+    const currentK = Math.round(snap.activeConfig.ctxSize / 1024);
+    if (!ctxDrawerOpen) {
+      draftCtxK = currentK;
+    }
+
+    const trigger = $('#btn-ctx-toggle');
+    $('#ctx-trigger-val').textContent = fmtCtxK(snap.activeConfig.ctxSize);
+    trigger.classList.toggle('open', ctxDrawerOpen);
+    trigger.setAttribute('aria-expanded', String(ctxDrawerOpen));
+    $('#ctx-drawer').classList.toggle('hidden', !ctxDrawerOpen);
+    if (ctxDrawerOpen) {
+      renderCtxSlider();
+    }
 
     const thinkOn = snap.activeConfig.thinking;
     const sw = $('#toggle-thinking');
@@ -623,23 +691,77 @@ function bindEvents() {
     if (e.target.id === 'add-modal') closeAddModal();
   });
 
-  $$('#ctx-segmented .seg-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const ctx = Number(btn.dataset.ctx);
-      const activeLlm = getRunningModels('llm')[0];
-      if (!activeLlm || ctx === snap.activeConfig.ctxSize || busyModelId) return;
-      busyModelId = activeLlm.id;
+  // Context collapsible drawer & notched slider
+  $('#btn-ctx-toggle').addEventListener('click', () => {
+    ctxDrawerOpen = !ctxDrawerOpen;
+    if (ctxDrawerOpen) {
+      draftCtxK = Math.round(snap.activeConfig.ctxSize / 1024);
+    }
+    renderModelsView();
+  });
+
+  const snapSliderFromClientX = (clientX) => {
+    const slider = $('#ctx-slider');
+    const rect = slider.getBoundingClientRect();
+    const usable = Math.max(1, rect.width - 22);
+    const raw = (clientX - rect.left - 11) / usable;
+    const clamped = Math.max(0, Math.min(1, raw));
+    const idx = Math.round(clamped * (CTX_STOPS_K.length - 1));
+    draftCtxK = CTX_STOPS_K[idx];
+    renderCtxSlider();
+  };
+
+  const sliderEl = $('#ctx-slider');
+  sliderEl.addEventListener('pointerdown', (e) => {
+    sliderEl.classList.add('dragging');
+    sliderEl.setPointerCapture(e.pointerId);
+    snapSliderFromClientX(e.clientX);
+  });
+  sliderEl.addEventListener('pointermove', (e) => {
+    if (!sliderEl.classList.contains('dragging')) return;
+    snapSliderFromClientX(e.clientX);
+  });
+  const endDrag = () => sliderEl.classList.remove('dragging');
+  sliderEl.addEventListener('pointerup', endDrag);
+  sliderEl.addEventListener('pointercancel', endDrag);
+
+  $('#ctx-slider-labels').addEventListener('click', (e) => {
+    const lbl = e.target.closest('[data-stop-k]');
+    if (!lbl) return;
+    draftCtxK = Number(lbl.dataset.stopK);
+    renderCtxSlider();
+  });
+
+  $('#input-ctx-custom').addEventListener('input', (e) => {
+    const v = parseInt(e.target.value, 10);
+    if (!Number.isNaN(v)) {
+      draftCtxK = Math.max(1, Math.min(256, v));
+      renderCtxSlider();
+    }
+  });
+
+  const applyContext = async () => {
+    const clampedK = Math.max(1, Math.min(256, Math.round(draftCtxK || 32)));
+    const ctxTokens = clampedK * 1024;
+    if (ctxTokens === snap.activeConfig.ctxSize || busyModelId) return;
+    const activeLlm = getRunningModels('llm')[0];
+    busyModelId = activeLlm ? activeLlm.id : '__ctx__';
+    renderAll();
+    try {
+      snap = await api.updateContext(ctxTokens);
+      ctxDrawerOpen = false;
+      showToast(`上下文已设为 ${clampedK}K`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      busyModelId = null;
       renderAll();
-      try {
-        snap = await api.updateContext(ctx);
-        showToast(`上下文已切换为 ${ctx / 1024}K`);
-      } catch (e) {
-        showToast(e.message);
-      } finally {
-        busyModelId = null;
-        renderAll();
-      }
-    });
+    }
+  };
+
+  $('#btn-ctx-apply').addEventListener('click', applyContext);
+  $('#input-ctx-custom').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') applyContext();
   });
 
   $('#toggle-thinking').addEventListener('click', async () => {
