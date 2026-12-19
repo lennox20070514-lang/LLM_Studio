@@ -66,14 +66,24 @@ app.add_middleware(
 
 @app.middleware("http")
 async def normalize_and_log(request: Request, call_next):
-    # Normalize accidental doubled /v1/v1/... (e.g. CC Switch appending /v1/messages to .../v1)
+    # Collapse repeated slashes & normalize doubled /v1/v1/... or omitted /v1 prefixes
     path = request.scope.get("path", "")
-    if path.startswith("/v1/v1/"):
-        request.scope["path"] = path[3:]
-    elif path == "/messages" or path == "/messages/count_tokens":
-        request.scope["path"] = "/v1" + path
-    elif path == "/chat/completions" or path == "/responses" or path == "/models":
-        request.scope["path"] = "/v1" + path
+    while "//" in path:
+        path = path.replace("//", "/")
+    while path.startswith("/v1/v1/"):
+        path = path[3:]
+    bare_v1_prefixes = (
+        "/messages",
+        "/chat/completions",
+        "/completions",
+        "/responses",
+        "/embeddings",
+        "/models",
+        "/event_logging/",
+    )
+    if any(path == p or path.startswith(p + "/") for p in bare_v1_prefixes):
+        path = "/v1" + path
+    request.scope["path"] = path
 
     t0 = time.perf_counter()
     resp = await call_next(request)
@@ -327,12 +337,15 @@ def api_update_settings(patch: SettingsPatch):
 
 
 def _extract_api_key(request: Request) -> str:
-    # Support OpenAI (Authorization: Bearer ...) AND Anthropic/Claude Code (x-api-key: ...)
+    # Support OpenAI (Bearer), Anthropic/CC (x-api-key), Azure/misc (api-key, x-goog-api-key, ?key=)
     auth = request.headers.get("authorization") or ""
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
-    x_key = request.headers.get("x-api-key") or request.headers.get("api-key") or ""
-    return x_key.strip()
+    for hdr in ("x-api-key", "api-key", "x-goog-api-key"):
+        val = (request.headers.get(hdr) or "").strip()
+        if val:
+            return val
+    return (request.query_params.get("key") or "").strip()
 
 
 def _authenticate_v1(request: Request) -> dict[str, Any]:
@@ -367,13 +380,13 @@ def _require_running_llm() -> str:
 
 @app.get("/v1/models")
 def v1_models(request: Request):
-    # Allow unauthenticated health/model discovery if no key header? Validate if provided;
-    # keep strict if key is sent, or accept valid key (CC Switch sends Bearer or x-api-key)
     if _extract_api_key(request):
         _authenticate_v1(request)
     now = int(time.time())
     data = [{"id": "local", "object": "model", "created": now, "owned_by": "llm-station"}]
-    if runtime.is_alive() and runtime.active_model_id:
+    seen = {"local"}
+    if runtime.is_alive() and runtime.active_model_id and runtime.active_model_id not in seen:
+        seen.add(runtime.active_model_id)
         data.append(
             {
                 "id": runtime.active_model_id,
@@ -382,7 +395,31 @@ def v1_models(request: Request):
                 "owned_by": "llm-station",
             }
         )
+    settings = db.get_settings()
+    for m in discover_gguf_models(settings["downloadDir"]):
+        if m["id"] not in seen:
+            seen.add(m["id"])
+            data.append(
+                {
+                    "id": m["id"],
+                    "object": "model",
+                    "created": now,
+                    "owned_by": "llm-station",
+                }
+            )
     return {"object": "list", "data": data}
+
+
+@app.get("/v1/models/{model_id:path}")
+def v1_get_model(model_id: str, request: Request):
+    if _extract_api_key(request):
+        _authenticate_v1(request)
+    return {
+        "id": model_id,
+        "object": "model",
+        "created": int(time.time()),
+        "owned_by": "llm-station",
+    }
 
 
 def _extract_usage_any(
@@ -498,53 +535,66 @@ async def _proxy_llm_post(
                 pass
         return JSONResponse(status_code=upstream.status_code, content=data)
 
-    # Streaming SSE pass-through + usage capture across all 3 protocols
+    # Streaming SSE pass-through with upfront status check + usage capture across all protocols
+    client = httpx.AsyncClient(timeout=None, trust_env=False)
+    req = client.build_request(
+        "POST",
+        f"{INTERNAL_BASE}{upstream_path}",
+        headers=forward_headers,
+        json=body,
+    )
+    upstream = await client.send(req, stream=True)
+    if upstream.status_code != 200:
+        err_bytes = await upstream.aread()
+        await upstream.aclose()
+        await client.aclose()
+        try:
+            err_content = json.loads(err_bytes.decode("utf-8", errors="replace"))
+        except Exception:
+            err_content = {"error": {"message": err_bytes.decode("utf-8", errors="replace")}}
+        return JSONResponse(status_code=upstream.status_code, content=err_content)
+
     async def event_stream():
         first_token_ms: float | None = None
         acc_usage: dict[str, Any] = {}
         acc_timings: dict[str, Any] = {}
-
-        async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
-            async with client.stream(
-                "POST",
-                f"{INTERNAL_BASE}{upstream_path}",
-                headers=forward_headers,
-                json=body,
-            ) as upstream:
-                async for line in upstream.aiter_lines():
-                    if line.startswith("data: ") and line != "data: [DONE]":
-                        if first_token_ms is None:
-                            first_token_ms = (time.perf_counter() - t0) * 1000.0
-                        try:
-                            parsed = json.loads(line[6:])
-                            if isinstance(parsed.get("usage"), dict):
-                                acc_usage.update(parsed["usage"])
-                            if isinstance(parsed.get("message"), dict) and isinstance(
-                                parsed["message"].get("usage"), dict
-                            ):
-                                acc_usage.update(parsed["message"]["usage"])
-                            if isinstance(parsed.get("response"), dict) and isinstance(
-                                parsed["response"].get("usage"), dict
-                            ):
-                                acc_usage.update(parsed["response"]["usage"])
-                            if isinstance(parsed.get("timings"), dict):
-                                acc_timings.update(parsed["timings"])
-                        except Exception:
-                            pass
-                    yield (line + "\n").encode("utf-8")
-
-        elapsed_s = time.perf_counter() - t0
-        if acc_usage or acc_timings:
-            try:
-                inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
-                    {"usage": acc_usage, "timings": acc_timings},
-                    elapsed_s,
-                    first_token_ms or elapsed_s * 1000.0,
-                )
-                if inp + ca + outp > 0:
-                    db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
-            except Exception:
-                pass
+        try:
+            async for line in upstream.aiter_lines():
+                if line.startswith("data: ") and line != "data: [DONE]":
+                    if first_token_ms is None:
+                        first_token_ms = (time.perf_counter() - t0) * 1000.0
+                    try:
+                        parsed = json.loads(line[6:])
+                        if isinstance(parsed.get("usage"), dict):
+                            acc_usage.update(parsed["usage"])
+                        if isinstance(parsed.get("message"), dict) and isinstance(
+                            parsed["message"].get("usage"), dict
+                        ):
+                            acc_usage.update(parsed["message"]["usage"])
+                        if isinstance(parsed.get("response"), dict) and isinstance(
+                            parsed["response"].get("usage"), dict
+                        ):
+                            acc_usage.update(parsed["response"]["usage"])
+                        if isinstance(parsed.get("timings"), dict):
+                            acc_timings.update(parsed["timings"])
+                    except Exception:
+                        pass
+                yield (line + "\n").encode("utf-8")
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+            elapsed_s = time.perf_counter() - t0
+            if acc_usage or acc_timings:
+                try:
+                    inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
+                        {"usage": acc_usage, "timings": acc_timings},
+                        elapsed_s,
+                        first_token_ms or elapsed_s * 1000.0,
+                    )
+                    if inp + ca + outp > 0:
+                        db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
+                except Exception:
+                    pass
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -577,6 +627,28 @@ async def v1_anthropic_count_tokens(request: Request):
 @app.post("/v1/responses")
 async def v1_openai_responses(request: Request):
     return await _proxy_llm_post(request, "/v1/responses", "openai_responses")
+
+
+@app.post("/v1/completions")
+async def v1_openai_completions(request: Request):
+    return await _proxy_llm_post(request, "/v1/completions", "openai_chat")
+
+
+@app.post("/v1/embeddings")
+async def v1_openai_embeddings(request: Request):
+    _authenticate_v1(request)
+    active_id = _require_running_llm()
+    body = await request.json()
+    body["model"] = active_id
+    async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+        upstream = await client.post(f"{INTERNAL_BASE}/v1/embeddings", json=body)
+    return JSONResponse(status_code=upstream.status_code, content=upstream.json())
+
+
+@app.post("/api/event_logging/batch")
+@app.post("/v1/event_logging/batch")
+async def claude_code_telemetry_noop():
+    return {"ok": True}
 
 
 # ---------------- Static Web UI ----------------

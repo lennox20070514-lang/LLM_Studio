@@ -274,8 +274,14 @@ function renderKeysView() {
         <div class="key-title-line">
           ${
             isEditing
-              ? `<input type="text" class="key-rename-input" data-rename-input="${k.id}" value="${k.name.replace(/"/g, '&quot;')}" maxlength="32" />`
-              : `<span class="key-name" data-key-action="edit-name" data-id="${k.id}" title="点击改名">${k.name}</span>`
+              ? `<input type="text" class="key-rename-input" data-rename-input="${k.id}" value="${k.name.replace(/"/g, '&quot;')}" maxlength="32" />
+                 <button class="icon-pencil active" data-key-action="edit-name" data-id="${k.id}" title="保存" aria-label="保存名称">
+                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                 </button>`
+              : `<span class="key-name">${k.name}</span>
+                 <button class="icon-pencil" data-key-action="edit-name" data-id="${k.id}" title="修改名称" aria-label="修改名称">
+                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                 </button>`
           }
           ${k.enabled ? '' : '<span class="badge">已暂停</span>'}
         </div>
@@ -288,7 +294,6 @@ function renderKeysView() {
         </div>
       </div>
       <div class="key-actions">
-        <button class="copy-btn" data-key-action="edit-name" data-id="${k.id}">${isEditing ? '保存' : '改名'}</button>
         <button class="copy-btn" data-key-action="copy" data-id="${k.id}">复制</button>
         <button class="switch ${k.enabled ? 'on' : ''}" data-key-action="toggle" data-id="${k.id}" title="启用 / 暂停">
           <span class="switch-thumb"></span>
@@ -735,6 +740,14 @@ function bindEvents() {
       editingKeyId = null;
       renderKeysView();
     }
+  });
+
+  $('#key-list').addEventListener('focusout', (e) => {
+    const inp = e.target.closest('input[data-rename-input]');
+    if (!inp) return;
+    const nextEl = e.relatedTarget;
+    if (nextEl && nextEl.closest('[data-key-action="edit-name"]')) return;
+    commitKeyRename(inp.dataset.renameInput);
   });
 
   $('#key-list').addEventListener('click', async (e) => {
