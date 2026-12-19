@@ -106,6 +106,14 @@ export const api = {
     return res.snapshot;
   },
 
+  async renameKey(id, name) {
+    const res = await request(`/api/keys/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name })
+    });
+    return res.snapshot;
+  },
+
   async deleteKey(id) {
     const res = await request(`/api/keys/${encodeURIComponent(id)}`, {
       method: 'DELETE'

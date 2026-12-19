@@ -184,7 +184,7 @@ class LlamaRuntime:
 
         # Wait for /health == 200 (outside lock? keep short polling so stop can't race)
         deadline = time.time() + 120.0
-        with httpx.Client(timeout=3.0) as client:
+        with httpx.Client(timeout=3.0, trust_env=False) as client:
             while time.time() < deadline:
                 if not self.is_alive():
                     tail = self._read_log_tail()
@@ -226,7 +226,7 @@ class LlamaRuntime:
             "chat_template_kwargs": {"enable_thinking": False},
         }
         t0 = time.perf_counter()
-        with httpx.Client(timeout=120.0) as client:
+        with httpx.Client(timeout=120.0, trust_env=False) as client:
             resp = client.post(f"{INTERNAL_BASE}/v1/chat/completions", json=payload)
             resp.raise_for_status()
             data = resp.json()

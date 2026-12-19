@@ -186,6 +186,16 @@ class StationDB:
                 (key_id,),
             )
 
+    def rename_key(self, key_id: str, new_name: str) -> None:
+        clean = (new_name or "").strip()
+        if not clean:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE api_keys SET name=? WHERE id=?",
+                (clean[:32], key_id),
+            )
+
     def delete_key(self, key_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM api_keys WHERE id=?", (key_id,))

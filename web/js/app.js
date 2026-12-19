@@ -13,6 +13,7 @@ let activeCategory = 'llm';
 let statsMode = 'daily';
 let busyModelId = null;
 let isBenchRunning = false;
+let editingKeyId = null;
 const confirmingDeleteKeys = new Set();
 
 const $ = (sel) => document.querySelector(sel);
@@ -265,12 +266,17 @@ function renderKeysView() {
 
   snap.keys.forEach((k) => {
     const confirming = confirmingDeleteKeys.has(k.id);
+    const isEditing = editingKeyId === k.id;
     const row = document.createElement('div');
     row.className = `key-row${k.enabled ? '' : ' disabled'}`;
     row.innerHTML = `
       <div class="key-info">
         <div class="key-title-line">
-          <span class="key-name">${k.name}</span>
+          ${
+            isEditing
+              ? `<input type="text" class="key-rename-input" data-rename-input="${k.id}" value="${k.name.replace(/"/g, '&quot;')}" maxlength="32" />`
+              : `<span class="key-name" data-key-action="edit-name" data-id="${k.id}" title="点击改名">${k.name}</span>`
+          }
           ${k.enabled ? '' : '<span class="badge">已暂停</span>'}
         </div>
         <div class="key-secret-line mono">
@@ -282,6 +288,7 @@ function renderKeysView() {
         </div>
       </div>
       <div class="key-actions">
+        <button class="copy-btn" data-key-action="edit-name" data-id="${k.id}">${isEditing ? '保存' : '改名'}</button>
         <button class="copy-btn" data-key-action="copy" data-id="${k.id}">复制</button>
         <button class="switch ${k.enabled ? 'on' : ''}" data-key-action="toggle" data-id="${k.id}" title="启用 / 暂停">
           <span class="switch-thumb"></span>
@@ -293,6 +300,14 @@ function renderKeysView() {
     `;
     container.appendChild(row);
   });
+
+  if (editingKeyId) {
+    const inp = container.querySelector(`input[data-rename-input="${editingKeyId}"]`);
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  }
 }
 
 function renderStatsView() {
@@ -686,6 +701,42 @@ function bindEvents() {
     if (e.key === 'Enter') confirmNewKey();
   });
 
+  const commitKeyRename = async (id) => {
+    const inp = $(`input[data-rename-input="${id}"]`);
+    if (!inp) {
+      editingKeyId = null;
+      renderKeysView();
+      return;
+    }
+    const nextName = inp.value.trim();
+    const orig = snap.keys.find((k) => k.id === id);
+    editingKeyId = null;
+    if (!nextName || (orig && nextName === orig.name)) {
+      renderKeysView();
+      return;
+    }
+    try {
+      snap = await api.renameKey(id, nextName);
+      renderAll();
+      showToast('名称已更新');
+    } catch (err) {
+      showToast(err.message);
+      renderKeysView();
+    }
+  };
+
+  $('#key-list').addEventListener('keydown', (e) => {
+    const inp = e.target.closest('input[data-rename-input]');
+    if (!inp) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitKeyRename(inp.dataset.renameInput);
+    } else if (e.key === 'Escape') {
+      editingKeyId = null;
+      renderKeysView();
+    }
+  });
+
   $('#key-list').addEventListener('click', async (e) => {
     const el = e.target.closest('[data-key-action]');
     if (!el) return;
@@ -693,7 +744,14 @@ function bindEvents() {
     const keyObj = snap.keys.find((k) => k.id === id);
     if (!keyObj) return;
 
-    if (keyAction === 'copy') {
+    if (keyAction === 'edit-name') {
+      if (editingKeyId === id) {
+        await commitKeyRename(id);
+      } else {
+        editingKeyId = id;
+        renderKeysView();
+      }
+    } else if (keyAction === 'copy') {
       copyText(keyObj.secret, el, '已复制 API Key');
     } else if (keyAction === 'toggle') {
       snap = await api.toggleKey(id);

@@ -1,4 +1,9 @@
-"""LLM Station — Unified FastAPI backend (Web UI + Admin API + OpenAI Gateway)."""
+"""LLM Station — Unified FastAPI backend (Web UI + Admin API + Multi-Protocol AI Gateway).
+
+Supports OpenAI Chat Completions (/v1/chat/completions), Anthropic Messages (/v1/messages,
+/v1/messages/count_tokens for Claude Code / CC Switch), and OpenAI Responses (/v1/responses
+for Codex / CC Switch). Automatically normalizes doubled /v1/v1/* paths.
+"""
 
 from __future__ import annotations
 
@@ -6,12 +11,14 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -21,11 +28,23 @@ from server.hardware import get_gpu_live, get_hardware_snapshot
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 
 WEB_DIR = PROJECT_ROOT / "web"
+GATEWAY_LOG = PROJECT_ROOT / "data" / "logs" / "gateway.log"
 GATEWAY_PORT = 8787
 
 db = StationDB()
 runtime = LlamaRuntime()
 downloads = DownloadManager()
+
+
+def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "") -> None:
+    try:
+        GATEWAY_LOG.parent.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] {method} {path} -> {status} ({ms:.0f}ms){' ' + note if note else ''}\n"
+        with open(GATEWAY_LOG, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
 
 
 @asynccontextmanager
@@ -35,6 +54,33 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="LLM Station", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def normalize_and_log(request: Request, call_next):
+    # Normalize accidental doubled /v1/v1/... (e.g. CC Switch appending /v1/messages to .../v1)
+    path = request.scope.get("path", "")
+    if path.startswith("/v1/v1/"):
+        request.scope["path"] = path[3:]
+    elif path == "/messages" or path == "/messages/count_tokens":
+        request.scope["path"] = "/v1" + path
+    elif path == "/chat/completions" or path == "/responses" or path == "/models":
+        request.scope["path"] = "/v1" + path
+
+    t0 = time.perf_counter()
+    resp = await call_next(request)
+    final_path = request.scope.get("path", "")
+    if final_path.startswith("/v1/"):
+        _log_gateway(request.method, final_path, resp.status_code, (time.perf_counter() - t0) * 1000.0)
+    return resp
 
 
 def _build_snapshot() -> dict[str, Any]:
@@ -225,10 +271,23 @@ class CreateKeyReq(BaseModel):
     name: str = ""
 
 
+class RenameKeyReq(BaseModel):
+    name: str
+
+
 @app.post("/api/keys")
 def api_create_key(req: CreateKeyReq):
     item = db.create_key(req.name)
     return {"key": item, "snapshot": _build_snapshot()}
+
+
+@app.patch("/api/keys/{key_id}")
+def api_rename_key(key_id: str, req: RenameKeyReq):
+    clean = req.name.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="名称不能为空")
+    db.rename_key(key_id, clean)
+    return {"snapshot": _build_snapshot()}
 
 
 @app.post("/api/keys/{key_id}/toggle")
@@ -264,29 +323,54 @@ def api_update_settings(patch: SettingsPatch):
     return {"snapshot": _build_snapshot()}
 
 
-# ---------------- OpenAI-Compatible Gateway (/v1/*) ----------------
+# ---------------- Multi-Protocol AI Gateway (/v1/*) ----------------
+
+
+def _extract_api_key(request: Request) -> str:
+    # Support OpenAI (Authorization: Bearer ...) AND Anthropic/Claude Code (x-api-key: ...)
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    x_key = request.headers.get("x-api-key") or request.headers.get("api-key") or ""
+    return x_key.strip()
 
 
 def _authenticate_v1(request: Request) -> dict[str, Any]:
-    auth = request.headers.get("authorization") or ""
-    if not auth.lower().startswith("bearer "):
+    token = _extract_api_key(request)
+    if not token:
         raise HTTPException(
             status_code=401,
-            detail={"error": {"message": "Missing Bearer API key", "type": "auth_error"}},
+            detail={"error": {"message": "Missing API key (Bearer or x-api-key)", "type": "authentication_error"}},
         )
-    token = auth[7:].strip()
     key_info = db.validate_key(token)
     if not key_info:
         raise HTTPException(
             status_code=401,
-            detail={"error": {"message": "Invalid or paused API key", "type": "auth_error"}},
+            detail={"error": {"message": "Invalid or paused API key", "type": "authentication_error"}},
         )
     return key_info
 
 
+def _require_running_llm() -> str:
+    if not runtime.is_alive() or not runtime.active_model_id:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": {
+                    "message": "当前没有运行中的本地语言模型，请先在 LLM Station（http://127.0.0.1:8787）启用一个模型。",
+                    "type": "service_unavailable",
+                }
+            },
+        )
+    return runtime.active_model_id
+
+
 @app.get("/v1/models")
 def v1_models(request: Request):
-    _authenticate_v1(request)
+    # Allow unauthenticated health/model discovery if no key header? Validate if provided;
+    # keep strict if key is sent, or accept valid key (CC Switch sends Bearer or x-api-key)
+    if _extract_api_key(request):
+        _authenticate_v1(request)
     now = int(time.time())
     data = [{"id": "local", "object": "model", "created": now, "owned_by": "llm-station"}]
     if runtime.is_alive() and runtime.active_model_id:
@@ -301,17 +385,40 @@ def v1_models(request: Request):
     return {"object": "list", "data": data}
 
 
-def _extract_usage_and_timings(
+def _extract_usage_any(
     obj: dict[str, Any], elapsed_s: float, ttft_ms: float
 ) -> tuple[int, int, int, float, float, float]:
+    """Parse usage & timings from OpenAI Chat, Anthropic Messages, or OpenAI Responses payloads."""
     usage = obj.get("usage") or {}
+    if not usage and isinstance(obj.get("response"), dict):
+        usage = obj["response"].get("usage") or {}
+    if not usage and isinstance(obj.get("message"), dict):
+        usage = obj["message"].get("usage") or {}
     timings = obj.get("timings") or {}
 
-    prompt_total = int(usage.get("prompt_tokens") or 0)
-    details = usage.get("prompt_tokens_details") or {}
-    cache_tokens = int(details.get("cached_tokens") or timings.get("cache_n") or 0)
-    input_tokens = max(0, prompt_total - cache_tokens)
-    output_tokens = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
+    if "prompt_tokens" in usage:
+        # OpenAI Chat Completions format
+        prompt_total = int(usage.get("prompt_tokens") or 0)
+        details = usage.get("prompt_tokens_details") or {}
+        cache_tokens = int(details.get("cached_tokens") or timings.get("cache_n") or 0)
+        input_tokens = max(0, prompt_total - cache_tokens)
+        output_tokens = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
+    else:
+        # Anthropic Messages or OpenAI Responses format
+        details = usage.get("input_tokens_details") or {}
+        cache_tokens = int(
+            usage.get("cache_read_input_tokens")
+            or details.get("cached_tokens")
+            or timings.get("cache_n")
+            or 0
+        )
+        raw_inp = int(usage.get("input_tokens") or 0)
+        # In Anthropic, input_tokens is uncached; in OpenAI Responses, input_tokens includes cached
+        if "cache_read_input_tokens" in usage:
+            input_tokens = raw_inp
+        else:
+            input_tokens = max(0, raw_inp - cache_tokens)
+        output_tokens = int(usage.get("output_tokens") or timings.get("predicted_n") or 0)
 
     gen_tps = float(timings.get("predicted_per_second") or 0.0)
     prefill_tps = float(timings.get("prompt_per_second") or 0.0)
@@ -322,94 +429,154 @@ def _extract_usage_and_timings(
     return input_tokens, cache_tokens, output_tokens, gen_tps, prefill_tps, prompt_ms
 
 
-@app.post("/v1/chat/completions")
-async def v1_chat_completions(request: Request):
+async def _proxy_llm_post(
+    request: Request,
+    upstream_path: str,
+    protocol: str,
+) -> Any:
     key_info = _authenticate_v1(request)
-
-    if not runtime.is_alive() or not runtime.active_model_id:
-        return JSONResponse(
-            status_code=503,
-            content={
-                "error": {
-                    "message": "当前没有运行中的本地语言模型，请在 LLM Station 中启用一个模型。",
-                    "type": "service_unavailable",
-                }
-            },
-        )
-
+    active_id = _require_running_llm()
     body = await request.json()
-    active_id = runtime.active_model_id
     settings = db.get_settings()
 
-    # Single-active tolerant routing: always forward to active model
+    # Single-active tolerant routing
     body["model"] = active_id
 
-    # 0-second hot thinking toggle via chat_template_kwargs (respects explicit caller override)
-    ctk = body.get("chat_template_kwargs")
-    if not isinstance(ctk, dict):
-        ctk = {}
-    if "enable_thinking" not in ctk:
-        ctk["enable_thinking"] = settings["thinking"]
-    body["chat_template_kwargs"] = ctk
+    # Inject thinking toggle according to protocol (respect explicit caller override)
+    if protocol == "openai_chat":
+        ctk = body.get("chat_template_kwargs")
+        if not isinstance(ctk, dict):
+            ctk = {}
+        if "enable_thinking" not in ctk:
+            ctk["enable_thinking"] = settings["thinking"]
+        body["chat_template_kwargs"] = ctk
+    elif protocol == "anthropic":
+        if "thinking" not in body:
+            if not settings["thinking"]:
+                body["thinking"] = {"type": "disabled"}
+    elif protocol == "openai_responses":
+        if "reasoning" not in body and not settings["thinking"]:
+            body["reasoning"] = {"effort": "none"}
 
     is_stream = bool(body.get("stream", False))
-    if is_stream:
+    if is_stream and protocol == "openai_chat":
         so = body.get("stream_options")
         if not isinstance(so, dict):
             so = {}
         so.setdefault("include_usage", True)
         body["stream_options"] = so
 
+    forward_headers = {"Content-Type": "application/json"}
+    if protocol == "anthropic":
+        forward_headers["anthropic-version"] = request.headers.get("anthropic-version", "2023-06-01")
+        if request.headers.get("anthropic-beta"):
+            forward_headers["anthropic-beta"] = request.headers["anthropic-beta"]
+
     t0 = time.perf_counter()
 
     if not is_stream:
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        async with httpx.AsyncClient(timeout=300.0, trust_env=False) as client:
             upstream = await client.post(
-                f"{INTERNAL_BASE}/v1/chat/completions", json=body
+                f"{INTERNAL_BASE}{upstream_path}",
+                headers=forward_headers,
+                json=body,
             )
         elapsed_s = time.perf_counter() - t0
+        try:
+            data = upstream.json()
+        except Exception:
+            return JSONResponse(status_code=upstream.status_code, content={"error": upstream.text})
+
         if upstream.status_code == 200:
             try:
-                data = upstream.json()
-                inp, ca, outp, gtps, ptps, ttft = _extract_usage_and_timings(
+                inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
                     data, elapsed_s, elapsed_s * 1000.0
                 )
-                db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
+                if inp + ca + outp > 0:
+                    db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
             except Exception:
                 pass
-        return JSONResponse(status_code=upstream.status_code, content=upstream.json())
+        return JSONResponse(status_code=upstream.status_code, content=data)
 
-    # Streaming SSE transparent pass-through + real usage/speed capture
+    # Streaming SSE pass-through + usage capture across all 3 protocols
     async def event_stream():
         first_token_ms: float | None = None
-        last_stats_obj: dict[str, Any] = {}
-        async with httpx.AsyncClient(timeout=None) as client:
+        acc_usage: dict[str, Any] = {}
+        acc_timings: dict[str, Any] = {}
+
+        async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
             async with client.stream(
-                "POST", f"{INTERNAL_BASE}/v1/chat/completions", json=body
+                "POST",
+                f"{INTERNAL_BASE}{upstream_path}",
+                headers=forward_headers,
+                json=body,
             ) as upstream:
                 async for line in upstream.aiter_lines():
-                    if first_token_ms is None and line.startswith("data: ") and line != "data: [DONE]":
-                        first_token_ms = (time.perf_counter() - t0) * 1000.0
                     if line.startswith("data: ") and line != "data: [DONE]":
+                        if first_token_ms is None:
+                            first_token_ms = (time.perf_counter() - t0) * 1000.0
                         try:
                             parsed = json.loads(line[6:])
-                            if "usage" in parsed or "timings" in parsed:
-                                last_stats_obj.update(parsed)
+                            if isinstance(parsed.get("usage"), dict):
+                                acc_usage.update(parsed["usage"])
+                            if isinstance(parsed.get("message"), dict) and isinstance(
+                                parsed["message"].get("usage"), dict
+                            ):
+                                acc_usage.update(parsed["message"]["usage"])
+                            if isinstance(parsed.get("response"), dict) and isinstance(
+                                parsed["response"].get("usage"), dict
+                            ):
+                                acc_usage.update(parsed["response"]["usage"])
+                            if isinstance(parsed.get("timings"), dict):
+                                acc_timings.update(parsed["timings"])
                         except Exception:
                             pass
                     yield (line + "\n").encode("utf-8")
 
         elapsed_s = time.perf_counter() - t0
-        if last_stats_obj:
+        if acc_usage or acc_timings:
             try:
-                inp, ca, outp, gtps, ptps, ttft = _extract_usage_and_timings(
-                    last_stats_obj, elapsed_s, first_token_ms or elapsed_s * 1000.0
+                inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
+                    {"usage": acc_usage, "timings": acc_timings},
+                    elapsed_s,
+                    first_token_ms or elapsed_s * 1000.0,
                 )
-                db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
+                if inp + ca + outp > 0:
+                    db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
             except Exception:
                 pass
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.post("/v1/chat/completions")
+async def v1_chat_completions(request: Request):
+    return await _proxy_llm_post(request, "/v1/chat/completions", "openai_chat")
+
+
+@app.post("/v1/messages")
+async def v1_anthropic_messages(request: Request):
+    return await _proxy_llm_post(request, "/v1/messages", "anthropic")
+
+
+@app.post("/v1/messages/count_tokens")
+async def v1_anthropic_count_tokens(request: Request):
+    _authenticate_v1(request)
+    active_id = _require_running_llm()
+    body = await request.json()
+    body["model"] = active_id
+    async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+        upstream = await client.post(
+            f"{INTERNAL_BASE}/v1/messages/count_tokens",
+            headers={"anthropic-version": request.headers.get("anthropic-version", "2023-06-01")},
+            json=body,
+        )
+    return JSONResponse(status_code=upstream.status_code, content=upstream.json())
+
+
+@app.post("/v1/responses")
+async def v1_openai_responses(request: Request):
+    return await _proxy_llm_post(request, "/v1/responses", "openai_responses")
 
 
 # ---------------- Static Web UI ----------------
