@@ -80,9 +80,11 @@ async def normalize_and_log(request: Request, call_next):
         "/embeddings",
         "/models",
         "/event_logging/",
+        "/api/hello",
     )
     if any(path == p or path.startswith(p + "/") for p in bare_v1_prefixes):
-        path = "/v1" + path
+        if not path.startswith("/api/"):
+            path = "/v1" + path
     request.scope["path"] = path
 
     t0 = time.perf_counter()
@@ -381,32 +383,18 @@ def _require_running_llm() -> str:
 def v1_models(request: Request):
     if _extract_api_key(request):
         _authenticate_v1(request)
-    now = int(time.time())
-    data = [{"id": "local", "object": "model", "created": now, "owned_by": "llm-station"}]
-    seen = {"local"}
-    if runtime.is_alive() and runtime.active_model_id and runtime.active_model_id not in seen:
-        seen.add(runtime.active_model_id)
-        data.append(
+    # Expose ONLY the single unified workstation model "local"
+    return {
+        "object": "list",
+        "data": [
             {
-                "id": runtime.active_model_id,
+                "id": "local",
                 "object": "model",
-                "created": now,
+                "created": int(time.time()),
                 "owned_by": "llm-station",
             }
-        )
-    settings = db.get_settings()
-    for m in discover_gguf_models(settings["downloadDir"]):
-        if m["id"] not in seen:
-            seen.add(m["id"])
-            data.append(
-                {
-                    "id": m["id"],
-                    "object": "model",
-                    "created": now,
-                    "owned_by": "llm-station",
-                }
-            )
-    return {"object": "list", "data": data}
+        ],
+    }
 
 
 @app.get("/v1/models/{model_id:path}")
@@ -414,7 +402,7 @@ def v1_get_model(model_id: str, request: Request):
     if _extract_api_key(request):
         _authenticate_v1(request)
     return {
-        "id": model_id,
+        "id": "local",
         "object": "model",
         "created": int(time.time()),
         "owned_by": "llm-station",
@@ -465,6 +453,100 @@ def _extract_usage_any(
     return input_tokens, cache_tokens, output_tokens, gen_tps, prefill_tps, prompt_ms
 
 
+def _extract_text_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                txt = item.get("text")
+                if isinstance(txt, str) and txt:
+                    parts.append(txt)
+        return "\n\n".join(parts)
+    return ""
+
+
+def _sanitize_payload(body: dict[str, Any], protocol: str, thinking_default: bool) -> dict[str, Any]:
+    """Normalize multi-system messages & thinking controls across Claude Code, Codex & OpenAI clients."""
+    if protocol == "anthropic":
+        sys_parts: list[str] = []
+        raw_sys = body.get("system")
+        if raw_sys is not None:
+            t = _extract_text_content(raw_sys).strip()
+            if t:
+                sys_parts.append(t)
+
+        cleaned_msgs = []
+        for msg in body.get("messages") or []:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            if role in ("system", "developer"):
+                t = _extract_text_content(msg.get("content")).strip()
+                if t:
+                    sys_parts.append(t)
+            else:
+                cleaned_msgs.append(msg)
+
+        body["messages"] = cleaned_msgs
+        if sys_parts:
+            body["system"] = "\n\n".join(sys_parts)
+        else:
+            body.pop("system", None)
+
+        # Normalize thinking toggle for llama-server (chat_template_kwargs controls Qwen3/3.5 reliably)
+        ctk = body.get("chat_template_kwargs")
+        if not isinstance(ctk, dict):
+            ctk = {}
+        raw_thinking = body.get("thinking")
+        if isinstance(raw_thinking, dict):
+            t_type = raw_thinking.get("type")
+            if t_type == "disabled":
+                ctk.setdefault("enable_thinking", False)
+                body.pop("thinking", None)
+            elif t_type == "adaptive":
+                # Newer Claude Code sends type="adaptive"; map to panel setting cleanly
+                ctk.setdefault("enable_thinking", thinking_default)
+                body.pop("thinking", None)
+            elif t_type == "enabled":
+                ctk.setdefault("enable_thinking", True)
+        else:
+            ctk.setdefault("enable_thinking", thinking_default)
+        body["chat_template_kwargs"] = ctk
+
+    elif protocol == "openai_chat":
+        sys_parts = []
+        other_msgs = []
+        for msg in body.get("messages") or []:
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("role") in ("system", "developer"):
+                t = _extract_text_content(msg.get("content")).strip()
+                if t:
+                    sys_parts.append(t)
+            else:
+                other_msgs.append(msg)
+        if sys_parts:
+            body["messages"] = [{"role": "system", "content": "\n\n".join(sys_parts)}] + other_msgs
+        else:
+            body["messages"] = other_msgs
+
+        ctk = body.get("chat_template_kwargs")
+        if not isinstance(ctk, dict):
+            ctk = {}
+        ctk.setdefault("enable_thinking", thinking_default)
+        body["chat_template_kwargs"] = ctk
+
+    elif protocol == "openai_responses":
+        if "reasoning" not in body and not thinking_default:
+            body["reasoning"] = {"effort": "none"}
+
+    return body
+
+
 async def _proxy_llm_post(
     request: Request,
     upstream_path: str,
@@ -477,22 +559,7 @@ async def _proxy_llm_post(
 
     # Single-active tolerant routing
     body["model"] = active_id
-
-    # Inject thinking toggle according to protocol (respect explicit caller override)
-    if protocol == "openai_chat":
-        ctk = body.get("chat_template_kwargs")
-        if not isinstance(ctk, dict):
-            ctk = {}
-        if "enable_thinking" not in ctk:
-            ctk["enable_thinking"] = settings["thinking"]
-        body["chat_template_kwargs"] = ctk
-    elif protocol == "anthropic":
-        if "thinking" not in body:
-            if not settings["thinking"]:
-                body["thinking"] = {"type": "disabled"}
-    elif protocol == "openai_responses":
-        if "reasoning" not in body and not settings["thinking"]:
-            body["reasoning"] = {"effort": "none"}
+    body = _sanitize_payload(body, protocol, settings["thinking"])
 
     is_stream = bool(body.get("stream", False))
     if is_stream and protocol == "openai_chat":
@@ -521,9 +588,14 @@ async def _proxy_llm_post(
         try:
             data = upstream.json()
         except Exception:
+            if upstream.status_code >= 400:
+                _log_gateway("ERR", upstream_path, upstream.status_code, elapsed_s * 1000, upstream.text[:240])
             return JSONResponse(status_code=upstream.status_code, content={"error": upstream.text})
 
-        if upstream.status_code == 200:
+        if upstream.status_code >= 400:
+            roles = [m.get("role") for m in (body.get("messages") or []) if isinstance(m, dict)]
+            _log_gateway("ERR", upstream_path, upstream.status_code, elapsed_s * 1000, f"roles={roles} err={str(data)[:240]}")
+        elif upstream.status_code == 200:
             try:
                 inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
                     data, elapsed_s, elapsed_s * 1000.0
@@ -547,10 +619,13 @@ async def _proxy_llm_post(
         err_bytes = await upstream.aread()
         await upstream.aclose()
         await client.aclose()
+        err_str = err_bytes.decode("utf-8", errors="replace")
+        roles = [m.get("role") for m in (body.get("messages") or []) if isinstance(m, dict)]
+        _log_gateway("ERR-SSE", upstream_path, upstream.status_code, (time.perf_counter() - t0) * 1000, f"roles={roles} err={err_str[:240]}")
         try:
-            err_content = json.loads(err_bytes.decode("utf-8", errors="replace"))
+            err_content = json.loads(err_str)
         except Exception:
-            err_content = {"error": {"message": err_bytes.decode("utf-8", errors="replace")}}
+            err_content = {"error": {"message": err_str}}
         return JSONResponse(status_code=upstream.status_code, content=err_content)
 
     async def event_stream():
@@ -614,6 +689,8 @@ async def v1_anthropic_count_tokens(request: Request):
     active_id = _require_running_llm()
     body = await request.json()
     body["model"] = active_id
+    body = _sanitize_payload(body, "anthropic", False)
+    body.pop("chat_template_kwargs", None)
     async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
         upstream = await client.post(
             f"{INTERNAL_BASE}/v1/messages/count_tokens",
@@ -642,6 +719,12 @@ async def v1_openai_embeddings(request: Request):
     async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
         upstream = await client.post(f"{INTERNAL_BASE}/v1/embeddings", json=body)
     return JSONResponse(status_code=upstream.status_code, content=upstream.json())
+
+
+@app.api_route("/api/hello", methods=["GET", "HEAD"])
+@app.api_route("/v1/api/hello", methods=["GET", "HEAD"])
+async def claude_code_hello():
+    return {"ok": True}
 
 
 @app.post("/api/event_logging/batch")
