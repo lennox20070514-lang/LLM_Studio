@@ -77,11 +77,26 @@ export const api = {
     return request('/api/models/benchmark', { method: 'POST' });
   },
 
-  downloadModel(category, catalogId) {
+  downloadModel(category, item) {
     return request('/api/models/download', {
       method: 'POST',
-      body: JSON.stringify({ category, catalogId })
+      body: JSON.stringify({
+        category,
+        catalogId: item.id,
+        modelId: item.id,
+        repo: item.repo || null,
+        file: item.file || null
+      })
     });
+  },
+
+  searchModels(q, category) {
+    const params = new URLSearchParams({ q: q || '', category: category || 'llm' });
+    return request(`/api/models/search?${params.toString()}`);
+  },
+
+  pingMirrors() {
+    return request('/api/mirrors/ping', { method: 'POST' });
   },
 
   async updateGatewaySettings(patch) {

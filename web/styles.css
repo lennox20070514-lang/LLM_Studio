@@ -1661,8 +1661,13 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 320px;
+  max-height: 380px;
   overflow-y: auto;
+}
+
+.catalog-empty {
+  padding: 28px 12px;
+  text-align: center;
 }
 
 .catalog-item {

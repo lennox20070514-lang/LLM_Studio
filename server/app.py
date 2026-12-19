@@ -23,7 +23,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from server.db import DEFAULT_DOWNLOAD_DIR, PROJECT_ROOT, StationDB
-from server.downloader import MIRRORS, MODEL_CATALOG, DownloadManager
+from server.downloader import (
+    MODEL_CATALOG,
+    DownloadManager,
+    get_mirrors_with_latency,
+    probe_all_mirrors,
+    probe_mirrors_async,
+    search_gguf_models,
+)
 from server.hardware import get_gpu_live, get_hardware_snapshot
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 
@@ -49,6 +56,7 @@ def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    probe_mirrors_async()
     yield
     runtime.stop()
 
@@ -137,7 +145,7 @@ def _build_snapshot() -> dict[str, Any]:
         "activeMirror": settings["activeMirror"],
         "downloadDir": settings["downloadDir"],
         "defaultDownloadDir": DEFAULT_DOWNLOAD_DIR,
-        "mirrors": MIRRORS,
+        "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
         "downloads": downloads.get_active(),
         "runningModelIds": running_ids,
@@ -253,7 +261,28 @@ async def api_benchmark():
 class DownloadReq(BaseModel):
     category: str
     catalogId: str | None = None
-    customRepo: str | None = None
+    repo: str | None = None
+    file: str | None = None
+    modelId: str | None = None
+
+
+@app.get("/api/models/search")
+async def api_search_models(q: str = "", category: str = "llm"):
+    if category != "llm":
+        items = MODEL_CATALOG.get(category, [])
+        if q.strip():
+            low = q.strip().lower()
+            items = [x for x in items if low in x["name"].lower()]
+        return {"items": items}
+    settings = db.get_settings()
+    items = await asyncio.to_thread(search_gguf_models, q, settings["activeMirror"])
+    return {"items": items}
+
+
+@app.post("/api/mirrors/ping")
+async def api_ping_mirrors():
+    mirrors = await asyncio.to_thread(probe_all_mirrors)
+    return {"mirrors": mirrors, "snapshot": _build_snapshot()}
 
 
 @app.post("/api/models/download")
@@ -266,6 +295,11 @@ def api_download_model(req: DownloadReq):
     dest_dir = Path(settings["downloadDir"])
     mirror_id = settings["activeMirror"]
 
+    if req.repo and req.file:
+        mid = req.modelId or req.catalogId or req.file.replace(".gguf", "").lower()
+        task = downloads.start_gguf_download(mid, mirror_id, req.repo, req.file, dest_dir)
+        return {"task": task, "snapshot": _build_snapshot()}
+
     if req.catalogId:
         item = next((x for x in MODEL_CATALOG["llm"] if x["id"] == req.catalogId), None)
         if not item:
@@ -275,7 +309,7 @@ def api_download_model(req: DownloadReq):
         )
         return {"task": task, "snapshot": _build_snapshot()}
 
-    raise HTTPException(status_code=400, detail="请从目录选择模型或指定具体 GGUF 文件")
+    raise HTTPException(status_code=400, detail="请从搜索结果或预设目录选择模型")
 
 
 class CreateKeyReq(BaseModel):

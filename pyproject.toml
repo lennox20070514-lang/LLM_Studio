@@ -7,4 +7,5 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "httpx>=0.28.0",
+    "pywebview>=6.2.1",
 ]

@@ -18,6 +18,9 @@ let isBenchRunning = false;
 let editingKeyId = null;
 let ctxDrawerOpen = false;
 let draftCtxK = 32;
+let searchResults = null;
+let isSearching = false;
+let isPingingMirrors = false;
 const confirmingDeleteKeys = new Set();
 
 const $ = (sel) => document.querySelector(sel);
@@ -541,58 +544,96 @@ function renderSettingsView() {
     .join('');
 
   $('#env-mirror-list').innerHTML = snap.mirrors
-    .map(
-      (m) => `
+    .map((m) => {
+      let latText = '未测速';
+      if (isPingingMirrors) latText = '测速中…';
+      else if (typeof m.latencyMs === 'number') {
+        latText = m.latencyMs < 0 ? '超时' : `${m.latencyMs} ms`;
+      }
+      return `
       <div class="mirror-item ${snap.activeMirror === m.id ? 'active' : ''}" data-mirror="${m.id}">
         <div>
           <div class="mirror-name">${m.name}</div>
           <div class="mirror-url mono">${m.url}</div>
         </div>
-        <span class="badge mono">${m.latencyMs} ms</span>
+        <span class="badge mono">${latText}</span>
       </div>
-    `
-    )
+    `;
+    })
     .join('');
+
+  const pingBtn = $('#btn-ping-mirrors');
+  if (pingBtn) {
+    pingBtn.disabled = isPingingMirrors;
+    pingBtn.textContent = isPingingMirrors ? '测速中…' : '测速';
+  }
 }
 
 function openAddModal(category) {
   activeCategory = category;
+  searchResults = null;
+  isSearching = false;
   const mirror = snap.mirrors.find((m) => m.id === snap.activeMirror);
   $('#modal-title').textContent = `添加${CATEGORY_LABEL[category]}模型`;
   $('#modal-mirror-badge').textContent = mirror ? mirror.name : 'ModelScope';
-  $('#input-custom-repo').value = '';
+  $('#input-model-search').value = '';
   renderCatalog();
   $('#add-modal').classList.remove('hidden');
+  setTimeout(() => $('#input-model-search').focus(), 40);
 }
 
 function closeAddModal() {
   $('#add-modal').classList.add('hidden');
 }
 
+function getDisplayedCatalog() {
+  const base = searchResults !== null ? searchResults : ((snap.catalog && snap.catalog[activeCategory]) || []);
+  const q = ($('#input-model-search')?.value || '').trim().toLowerCase();
+  if (searchResults !== null || !q) return base;
+  return base.filter(
+    (item) =>
+      item.name.toLowerCase().includes(q) ||
+      (item.repo && item.repo.toLowerCase().includes(q)) ||
+      item.id.toLowerCase().includes(q)
+  );
+}
+
 function renderCatalog() {
-  const items = (snap.catalog && snap.catalog[activeCategory]) || [];
   const list = $('#catalog-list');
   list.innerHTML = '';
+
+  if (isSearching) {
+    list.innerHTML = `<div class="catalog-empty muted-text">正在从镜像源搜索…</div>`;
+    return;
+  }
+
+  const items = getDisplayedCatalog();
+  if (!items.length) {
+    list.innerHTML = `<div class="catalog-empty muted-text">无匹配结果，可点「搜索」在线检索 GGUF 仓库</div>`;
+    return;
+  }
 
   items.forEach((item) => {
     const installed = snap.models.some((m) => m.id === item.id);
     const dlTask = snap.downloads && snap.downloads[item.id];
     const isDownloading = dlTask && dlTask.status === 'downloading';
+    const isError = dlTask && dlTask.status === 'error';
     const metric = item.estTps ? `~${item.estTps} tok/s` : item.estMetric || '';
+    const sizeStr = item.sizeGb ? `${item.sizeGb} GB · ` : '';
 
     const row = document.createElement('div');
     row.className = 'catalog-item';
     row.innerHTML = `
       <div class="catalog-info">
         <div class="catalog-name">${item.name}</div>
-        <div class="catalog-meta mono">约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
+        <div class="catalog-meta mono">${sizeStr}约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
       </div>
       ${
         isDownloading
           ? `<div class="dl-progress-wrap"><div class="dl-bar"><div class="dl-bar-fill" style="width:${dlTask.pct}%"></div></div><span class="mono muted-text">${dlTask.pct}%</span></div>`
           : installed
           ? `<span class="badge">已下载</span>`
-          : `<button class="btn-primary btn-xs" data-download-id="${item.id}">下载</button>`
+          : `<button class="btn-primary btn-xs" data-download-id="${item.id}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
       }
     `;
     list.appendChild(row);
@@ -781,18 +822,64 @@ function bindEvents() {
   $('#catalog-list').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-download-id]');
     if (!btn) return;
+    const item = getDisplayedCatalog().find((x) => x.id === btn.dataset.downloadId);
+    if (!item) return;
     try {
-      const res = await api.downloadModel(activeCategory, btn.dataset.downloadId);
+      const res = await api.downloadModel(activeCategory, item);
       snap = res.snapshot;
       renderCatalog();
-      showToast('已开始后台下载');
+      showToast(`已开始下载 ${item.name}`);
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  $('#btn-download-custom').addEventListener('click', () => {
-    showToast('自定义仓库解析将在下个版本开放，当前可先从预设目录下载');
+  const runOnlineSearch = async () => {
+    const q = $('#input-model-search').value.trim();
+    if (!q) {
+      searchResults = null;
+      renderCatalog();
+      return;
+    }
+    isSearching = true;
+    renderCatalog();
+    try {
+      const res = await api.searchModels(q, activeCategory);
+      searchResults = res.items || [];
+    } catch (err) {
+      showToast(err.message);
+      searchResults = [];
+    } finally {
+      isSearching = false;
+      renderCatalog();
+    }
+  };
+
+  $('#input-model-search').addEventListener('input', () => {
+    if (!$('#input-model-search').value.trim()) {
+      searchResults = null;
+    }
+    renderCatalog();
+  });
+  $('#input-model-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runOnlineSearch();
+  });
+  $('#btn-model-search').addEventListener('click', runOnlineSearch);
+
+  $('#btn-ping-mirrors').addEventListener('click', async () => {
+    if (isPingingMirrors) return;
+    isPingingMirrors = true;
+    renderSettingsView();
+    try {
+      const res = await api.pingMirrors();
+      snap = res.snapshot;
+      showToast('镜像测速完成');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      isPingingMirrors = false;
+      renderSettingsView();
+    }
   });
 
   $$('.endpoint-card .icon-copy').forEach((btn) => {

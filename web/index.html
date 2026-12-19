@@ -330,7 +330,10 @@
 
           <div class="split-grid">
             <div class="card env-card">
-              <h2 class="section-title">下载镜像源</h2>
+              <div class="card-title-row">
+                <h2 class="section-title">下载镜像源</h2>
+                <button class="btn-ghost btn-xs" id="btn-ping-mirrors">测速</button>
+              </div>
               <div class="mirror-list" id="env-mirror-list"></div>
             </div>
 
@@ -358,8 +361,8 @@
       </div>
 
       <div class="modal-custom-row">
-        <input type="text" id="input-custom-repo" class="text-input mono" placeholder="粘贴模型仓库或链接（如 Qwen/Qwen3-8B-GGUF）" />
-        <button class="btn-secondary" id="btn-download-custom">下载</button>
+        <input type="text" id="input-model-search" class="text-input" placeholder="搜索模型（如 qwen、deepseek、gemma、coder 或 owner/repo）" />
+        <button class="btn-secondary" id="btn-model-search">搜索</button>
       </div>
 
       <div class="catalog-list" id="catalog-list"></div>
