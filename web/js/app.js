@@ -1,4 +1,4 @@
-import { mockApi as api, MODEL_CATALOG, DEFAULT_DOWNLOAD_DIR, estimateModelVram } from './mock-api.js';
+import { api, estimateModelVram } from './api.js';
 
 const CATEGORY_LABEL = {
   llm: '语言',
@@ -13,7 +13,6 @@ let activeCategory = 'llm';
 let statsMode = 'daily';
 let busyModelId = null;
 let isBenchRunning = false;
-const downloadingIds = new Map();
 const confirmingDeleteKeys = new Set();
 
 const $ = (sel) => document.querySelector(sel);
@@ -47,7 +46,7 @@ function showToast(text) {
     el.style.transform = 'translateY(6px)';
     el.style.transition = 'all 0.16s ease';
     setTimeout(() => el.remove(), 180);
-  }, 2000);
+  }, 2400);
 }
 
 async function copyText(text, btnEl, toastMsg = '已复制') {
@@ -85,11 +84,23 @@ function switchView(view) {
   currentView = view;
   $$('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  if (view === 'stats' || view === 'keys') {
+    refreshSnapshot();
+  }
 }
 
 function switchCategory(cat) {
   activeCategory = cat;
   renderModelsView();
+}
+
+async function refreshSnapshot() {
+  try {
+    snap = await api.getSnapshot();
+    renderAll();
+  } catch {
+    // ignore transient poll failures
+  }
 }
 
 function renderTopbar() {
@@ -100,7 +111,7 @@ function renderTopbar() {
   dot.className = 'pulse-dot';
   if (busyModelId) {
     dot.classList.add('loading');
-    $('#top-model-name').textContent = '切换中…';
+    $('#top-model-name').textContent = '加载中…';
     $('#btn-top-stop').classList.add('hidden');
   } else if (running.length > 0) {
     dot.classList.add('running');
@@ -115,7 +126,7 @@ function renderTopbar() {
     $('#btn-top-stop').classList.add('hidden');
   }
 
-  const pct = Math.min(100, (snap.vramUsedGb / snap.hardware.vramTotalGb) * 100);
+  const pct = Math.min(100, (snap.vramUsedGb / Math.max(1, snap.hardware.vramTotalGb)) * 100);
   const bar = $('#top-vram-bar');
   bar.style.width = `${pct.toFixed(1)}%`;
   bar.classList.toggle('high', pct >= 82);
@@ -129,7 +140,7 @@ function buildModelCard(m) {
 
   let speedHtml = '';
   if (m.category === 'llm') {
-    const hasReal = typeof m.measuredTps === 'number';
+    const hasReal = typeof m.measuredTps === 'number' && m.measuredTps > 0;
     const val = hasReal ? m.measuredTps.toFixed(1) : `~${m.estTps}`;
     speedHtml = `
       <span class="stat-pair mono">
@@ -174,13 +185,11 @@ function buildModelCard(m) {
 }
 
 function renderModelsView() {
-  // Smart modality switch
   const sm = snap.smartModality;
   const smSw = $('#toggle-smart-modality');
   smSw.classList.toggle('on', sm);
   smSw.setAttribute('aria-checked', String(sm));
 
-  // Sub-tabs state & active category dots
   $$('#model-subtabs .seg-btn').forEach((btn) => {
     const cat = btn.dataset.cat;
     btn.classList.toggle('active', cat === activeCategory);
@@ -188,7 +197,6 @@ function renderModelsView() {
     if (dot) dot.classList.toggle('on', getRunningModels(cat).length > 0);
   });
 
-  // Show LLM control card only on 语言 tab
   const isLlm = activeCategory === 'llm';
   $('#llm-control-card').classList.toggle('hidden', !isLlm);
 
@@ -217,7 +225,6 @@ function renderModelsView() {
     $('#btn-run-bench').disabled = !activeLlm || isBenchRunning || Boolean(busyModelId);
   }
 
-  // Models Grid for current category
   const list = $('#model-list');
   list.innerHTML = '';
   const items = snap.models.filter((m) => m.category === activeCategory);
@@ -239,7 +246,7 @@ function renderModelsView() {
 
 function renderKeysView() {
   const effectiveUrl = snap.gateway.allowLan
-    ? 'http://192.168.1.24:8787/v1'
+    ? snap.gateway.lanBaseUrl
     : snap.gateway.baseUrl;
   $('#ep-base-url').textContent = effectiveUrl;
   $('#btn-copy-base').dataset.copy = effectiveUrl;
@@ -321,7 +328,7 @@ function renderStatsView() {
     { val: fmtNum(totalTokens), label: '累计 Token' },
     { val: fmtNum(peakDay), label: '单日峰值' },
     { val: `${cacheRate.toFixed(1)}%`, label: 'KV 命中率' },
-    { val: `${avgTps.toFixed(1)}`, label: '均速 tok/s' },
+    { val: avgTps > 0 ? `${avgTps.toFixed(1)}` : '--', label: '均速 tok/s' },
     { val: `${activeDays} 天`, label: '活跃天数' }
   ];
 
@@ -391,8 +398,8 @@ function renderStatsView() {
   const maxModelTok = Math.max(1, ...llmModels.map((m) => m.tokens));
   $('#model-dist-list').innerHTML = llmModels
     .map((m) => {
-      const pct = ((m.tokens / maxModelTok) * 100).toFixed(1);
-      const tps = typeof m.measuredTps === 'number' ? `${m.measuredTps.toFixed(1)}` : `~${m.estTps}`;
+      const pct = m.tokens > 0 ? ((m.tokens / maxModelTok) * 100).toFixed(1) : '0';
+      const tps = typeof m.measuredTps === 'number' && m.measuredTps > 0 ? `${m.measuredTps.toFixed(1)}` : `~${m.estTps}`;
       return `
         <div class="dist-item">
           <div class="dist-top">
@@ -408,7 +415,7 @@ function renderStatsView() {
   const maxKeyTok = Math.max(1, ...snap.keys.map((k) => k.tokens));
   $('#key-dist-list').innerHTML = snap.keys
     .map((k) => {
-      const pct = ((k.tokens / maxKeyTok) * 100).toFixed(1);
+      const pct = k.tokens > 0 ? ((k.tokens / maxKeyTok) * 100).toFixed(1) : '0';
       return `
         <div class="dist-item">
           <div class="dist-top">
@@ -428,7 +435,9 @@ function renderSettingsView() {
     btn.classList.toggle('active', btn.dataset.themeVal === curTheme);
   });
 
-  $('#input-download-path').value = snap.downloadDir || DEFAULT_DOWNLOAD_DIR;
+  if (document.activeElement !== $('#input-download-path')) {
+    $('#input-download-path').value = snap.downloadDir || snap.defaultDownloadDir;
+  }
 
   const hw = snap.hardware;
   const rows = [
@@ -472,13 +481,14 @@ function closeAddModal() {
 }
 
 function renderCatalog() {
-  const items = MODEL_CATALOG[activeCategory] || [];
+  const items = (snap.catalog && snap.catalog[activeCategory]) || [];
   const list = $('#catalog-list');
   list.innerHTML = '';
 
   items.forEach((item) => {
     const installed = snap.models.some((m) => m.id === item.id);
-    const pct = downloadingIds.get(item.id);
+    const dlTask = snap.downloads && snap.downloads[item.id];
+    const isDownloading = dlTask && dlTask.status === 'downloading';
     const metric = item.estTps ? `~${item.estTps} tok/s` : item.estMetric || '';
 
     const row = document.createElement('div');
@@ -489,8 +499,8 @@ function renderCatalog() {
         <div class="catalog-meta mono">约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
       </div>
       ${
-        pct !== undefined
-          ? `<div class="dl-progress-wrap"><div class="dl-bar"><div class="dl-bar-fill" style="width:${pct}%"></div></div><span class="mono muted-text">${pct}%</span></div>`
+        isDownloading
+          ? `<div class="dl-progress-wrap"><div class="dl-bar"><div class="dl-bar-fill" style="width:${dlTask.pct}%"></div></div><span class="mono muted-text">${dlTask.pct}%</span></div>`
           : installed
           ? `<span class="badge">已下载</span>`
           : `<button class="btn-primary btn-xs" data-download-id="${item.id}">下载</button>`
@@ -521,13 +531,13 @@ async function handleModelAction(action, id) {
       snap = snapshot;
       const m = snap.models.find((x) => x.id === id);
       if (swapped.length) {
-        showToast(`${m.name} 已启动（已自动卸载 ${swapped.join('、')}）`);
+        showToast(`${m.name} 已启动（已卸载 ${swapped.join('、')}）`);
       } else {
         showToast(`${m.name} 已启动`);
       }
     } else {
-      snap = await api.stopModel(id);
-      showToast('已停止并释放显存');
+      snap = await api.stopModel();
+      showToast('已停止 · 显存已释放');
     }
   } catch (err) {
     showToast(err.message);
@@ -542,12 +552,12 @@ async function handleBenchmark() {
   isBenchRunning = true;
   renderModelsView();
   $('#bench-gen').textContent = '…';
+  $('#bench-prefill').textContent = '…';
+  $('#bench-ttft').textContent = '…';
   try {
-    const { result, snapshot } = await api.runBenchmark((cur) => {
-      $('#bench-gen').textContent = cur.toFixed(1);
-    });
+    const { result, snapshot } = await api.runBenchmark();
     snap = snapshot;
-    showToast(`测速完成 · ${result.genTps} tok/s`);
+    showToast(`实测完成 · ${result.genTps} tok/s`);
   } catch (e) {
     showToast(e.message);
   } finally {
@@ -561,22 +571,24 @@ function bindEvents() {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
-  // Model sub-tabs
   $$('#model-subtabs .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchCategory(btn.dataset.cat));
   });
 
-  // Top stop
   $('#btn-top-stop').addEventListener('click', async () => {
     busyModelId = '__stopping__';
     renderAll();
-    snap = await api.stopModel();
-    busyModelId = null;
-    renderAll();
-    showToast('已停止 · 显存已释放');
+    try {
+      snap = await api.stopModel();
+      showToast('已停止 · 显存已释放');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      busyModelId = null;
+      renderAll();
+    }
   });
 
-  // Smart modality toggle (Models page header)
   $('#toggle-smart-modality').addEventListener('click', async () => {
     const next = !snap.smartModality;
     snap = await api.toggleSmartModality(next);
@@ -584,14 +596,12 @@ function bindEvents() {
     showToast(next ? '智能模态已开启' : '智能模态已关闭');
   });
 
-  // Add model (+)
   $('#btn-add-model').addEventListener('click', () => openAddModal(activeCategory));
   $('#btn-close-modal').addEventListener('click', closeAddModal);
   $('#add-modal').addEventListener('click', (e) => {
     if (e.target.id === 'add-modal') closeAddModal();
   });
 
-  // Context switch
   $$('#ctx-segmented .seg-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const ctx = Number(btn.dataset.ctx);
@@ -599,14 +609,18 @@ function bindEvents() {
       if (!activeLlm || ctx === snap.activeConfig.ctxSize || busyModelId) return;
       busyModelId = activeLlm.id;
       renderAll();
-      snap = await api.updateContext(ctx);
-      busyModelId = null;
-      renderAll();
-      showToast(`上下文已切换为 ${ctx / 1024}K`);
+      try {
+        snap = await api.updateContext(ctx);
+        showToast(`上下文已切换为 ${ctx / 1024}K`);
+      } catch (e) {
+        showToast(e.message);
+      } finally {
+        busyModelId = null;
+        renderAll();
+      }
     });
   });
 
-  // Thinking hot toggle
   $('#toggle-thinking').addEventListener('click', async () => {
     const next = !snap.activeConfig.thinking;
     snap = await api.toggleThinking(next);
@@ -614,66 +628,41 @@ function bindEvents() {
     showToast(next ? '思考模式已开启' : '思考模式已关闭');
   });
 
-  // Benchmark
   $('#btn-run-bench').addEventListener('click', handleBenchmark);
 
-  // Model cards start / stop
   $('#model-list').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-action]');
     if (btn) handleModelAction(btn.dataset.action, btn.dataset.id);
   });
 
-  // Catalog download
   $('#catalog-list').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-download-id]');
     if (!btn) return;
-    const item = (MODEL_CATALOG[activeCategory] || []).find((x) => x.id === btn.dataset.downloadId);
-    if (!item || downloadingIds.has(item.id)) return;
-    downloadingIds.set(item.id, 5);
-    renderCatalog();
-    snap = await api.downloadModel(activeCategory, item, (pct) => {
-      downloadingIds.set(item.id, pct);
+    try {
+      const res = await api.downloadModel(activeCategory, btn.dataset.downloadId);
+      snap = res.snapshot;
       renderCatalog();
-    });
-    downloadingIds.delete(item.id);
-    renderAll();
-    showToast(`${item.name} 下载完成`);
+      showToast('已开始后台下载');
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
-  // Custom repo download
-  $('#btn-download-custom').addEventListener('click', async () => {
-    const raw = $('#input-custom-repo').value.trim();
-    if (!raw) return;
-    const name = raw.split('/').pop().replace(/-GGUF$/i, '');
-    const customItem = {
-      id: 'custom-' + Date.now(),
-      name,
-      vramGb: activeCategory === 'llm' ? 5.5 : 4.5,
-      estTps: activeCategory === 'llm' ? 70 : null,
-      estMetric: activeCategory === 'llm' ? null : '预估',
-      defaultCtx: 16384
-    };
-    $('#input-custom-repo').value = '';
-    showToast(`开始下载 ${name}…`);
-    snap = await api.downloadModel(activeCategory, customItem);
-    renderAll();
-    closeAddModal();
-    showToast(`${name} 已添加`);
+  $('#btn-download-custom').addEventListener('click', () => {
+    showToast('自定义仓库解析将在下个版本开放，当前可先从预设目录下载');
   });
 
-  // Endpoint copy
   $$('.endpoint-card .copy-btn').forEach((btn) => {
     btn.addEventListener('click', () => copyText(btn.dataset.copy, btn));
   });
 
-  // LAN toggle
   $('#toggle-lan').addEventListener('click', async () => {
-    snap = await api.updateGatewaySettings({ allowLan: !snap.gateway.allowLan });
+    const next = !snap.gateway.allowLan;
+    snap = await api.updateGatewaySettings({ allowLan: next });
     renderKeysView();
-    showToast(snap.gateway.allowLan ? '已允许局域网访问' : '已限制仅本机访问');
+    showToast(next ? '已开启局域网访问（重启工作站生效）' : '已切换为仅本机访问');
   });
 
-  // New Key drawer
   $('#btn-open-new-key').addEventListener('click', () => {
     $('#new-key-drawer').classList.toggle('hidden');
     $('#input-key-name').focus();
@@ -697,7 +686,6 @@ function bindEvents() {
     if (e.key === 'Enter') confirmNewKey();
   });
 
-  // Key row actions
   $('#key-list').addEventListener('click', async (e) => {
     const el = e.target.closest('[data-key-action]');
     if (!el) return;
@@ -727,7 +715,6 @@ function bindEvents() {
     }
   });
 
-  // Stats mode & simulate request
   $$('#stats-mode-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       statsMode = btn.dataset.mode;
@@ -735,14 +722,11 @@ function bindEvents() {
     });
   });
 
-  $('#btn-sim-request').addEventListener('click', async () => {
-    const { total, snapshot } = await api.simulateRequest();
-    snap = snapshot;
-    renderAll();
-    showToast(`已记录模拟请求 · +${fmtNum(total)} tok`);
+  $('#btn-refresh-stats').addEventListener('click', async () => {
+    await refreshSnapshot();
+    showToast('已刷新统计数据');
   });
 
-  // Settings: Theme
   $$('#theme-segmented .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       setTheme(btn.dataset.themeVal);
@@ -750,21 +734,19 @@ function bindEvents() {
     });
   });
 
-  // Settings: Download path
   $('#btn-save-path').addEventListener('click', async () => {
     const dir = $('#input-download-path').value;
     snap = await api.updateDownloadDir(dir);
-    renderSettingsView();
+    renderAll();
     showToast('下载路径已保存');
   });
 
   $('#btn-reset-path').addEventListener('click', async () => {
-    snap = await api.updateDownloadDir(DEFAULT_DOWNLOAD_DIR);
-    renderSettingsView();
+    snap = await api.updateDownloadDir(snap.defaultDownloadDir);
+    renderAll();
     showToast('已恢复默认路径');
   });
 
-  // Settings: Mirror select
   $('#env-mirror-list').addEventListener('click', async (e) => {
     const item = e.target.closest('.mirror-item[data-mirror]');
     if (!item) return;
@@ -772,15 +754,33 @@ function bindEvents() {
     renderSettingsView();
     showToast('镜像源已切换');
   });
+}
 
-  // Settings: Reset mock
-  $('#btn-reset-mock').addEventListener('click', async () => {
-    snap = await api.reset();
-    confirmingDeleteKeys.clear();
-    downloadingIds.clear();
-    renderAll();
-    showToast('已重置模拟数据');
-  });
+function startTelemetryLoop() {
+  setInterval(async () => {
+    if (document.hidden || busyModelId) return;
+    try {
+      const t = await api.getTelemetry();
+      const prevRun = JSON.stringify(snap.runningModelIds);
+      const nextRun = JSON.stringify(t.runningModelIds);
+      const hadActiveDl = Object.values(snap.downloads || {}).some((d) => d.status === 'downloading');
+      const hasActiveDl = Object.values(t.downloads || {}).some((d) => d.status === 'downloading');
+
+      snap.vramUsedGb = t.vramUsedGb;
+      snap.hardware.vramTotalGb = t.vramTotalGb;
+      snap.runningModelIds = t.runningModelIds;
+      snap.downloads = t.downloads;
+      renderTopbar();
+
+      if (prevRun !== nextRun || (hadActiveDl && !hasActiveDl)) {
+        await refreshSnapshot();
+      } else if (hasActiveDl && !$('#add-modal').classList.contains('hidden')) {
+        renderCatalog();
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, 4000);
 }
 
 async function init() {
@@ -789,6 +789,7 @@ async function init() {
   snap = await api.getSnapshot();
   bindEvents();
   renderAll();
+  startTelemetryLoop();
 }
 
 init();

@@ -1,0 +1,131 @@
+// Real HTTP API adapter for LLM Station backend (same-origin on :8787)
+
+async function request(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    const msg =
+      (data && (typeof data.detail === 'string' ? data.detail : data.detail?.error?.message)) ||
+      `请求失败 (${res.status})`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+export function estimateModelVram(model, ctxSize) {
+  if (model.category !== 'llm') return model.vramGb;
+  const ctx = ctxSize || model.defaultCtx || 16384;
+  const kvGb = (model.vramGb > 7.5 ? 0.95 : 0.55) * (ctx / 16384);
+  return Number((model.vramGb + kvGb).toFixed(1));
+}
+
+export const api = {
+  getSnapshot() {
+    return request('/api/snapshot');
+  },
+
+  getTelemetry() {
+    return request('/api/telemetry');
+  },
+
+  startModel(modelId) {
+    return request('/api/models/start', {
+      method: 'POST',
+      body: JSON.stringify({ modelId })
+    });
+  },
+
+  async stopModel() {
+    const res = await request('/api/models/stop', { method: 'POST' });
+    return res.snapshot;
+  },
+
+  async updateContext(ctxSize) {
+    const res = await request('/api/models/context', {
+      method: 'POST',
+      body: JSON.stringify({ ctxSize })
+    });
+    return res.snapshot;
+  },
+
+  async toggleThinking(enabled) {
+    const res = await request('/api/models/thinking', {
+      method: 'POST',
+      body: JSON.stringify({ enabled })
+    });
+    return res.snapshot;
+  },
+
+  async toggleSmartModality(enabled) {
+    const res = await request('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ smartModality: enabled })
+    });
+    return res.snapshot;
+  },
+
+  runBenchmark() {
+    return request('/api/models/benchmark', { method: 'POST' });
+  },
+
+  downloadModel(category, catalogId) {
+    return request('/api/models/download', {
+      method: 'POST',
+      body: JSON.stringify({ category, catalogId })
+    });
+  },
+
+  async updateGatewaySettings(patch) {
+    const res = await request('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify(patch)
+    });
+    return res.snapshot;
+  },
+
+  createKey(name) {
+    return request('/api/keys', {
+      method: 'POST',
+      body: JSON.stringify({ name })
+    });
+  },
+
+  async toggleKey(id) {
+    const res = await request(`/api/keys/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST'
+    });
+    return res.snapshot;
+  },
+
+  async deleteKey(id) {
+    const res = await request(`/api/keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+    return res.snapshot;
+  },
+
+  async setMirror(activeMirror) {
+    const res = await request('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ activeMirror })
+    });
+    return res.snapshot;
+  },
+
+  async updateDownloadDir(downloadDir) {
+    const res = await request('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ downloadDir })
+    });
+    return res.snapshot;
+  }
+};
