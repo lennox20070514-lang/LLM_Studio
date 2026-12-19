@@ -1,6 +1,7 @@
 // Local Mock Gateway — v2 (VRAM-aware Smart Modality + unified workstation keys + model catalog downloads)
 
-const STORAGE_KEY = 'llm_station_mock_v2';
+const STORAGE_KEY = 'llm_station_mock_v3';
+export const DEFAULT_DOWNLOAD_DIR = 'c:\\Lennox\\LLM_local\\data\\models';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -73,9 +74,9 @@ function defaultState() {
       vramIdleGb: 0.8,
       ramGb: 32,
       driver: '591.86 · CUDA 13.1',
-      runtime: 'llama.cpp b13435 (CUDA 13.5)',
-      dataDir: 'c:\\Lennox\\LLM_local\\data'
+      runtime: 'llama.cpp b13435 (CUDA 13.5)'
     },
+    downloadDir: DEFAULT_DOWNLOAD_DIR,
     gateway: {
       baseUrl: 'http://127.0.0.1:8787/v1',
       modelAlias: 'local',
@@ -370,6 +371,13 @@ export const mockApi = {
   async setMirror(id) {
     await wait(80);
     state.activeMirror = id;
+    persist();
+    return this.getSnapshot();
+  },
+
+  async updateDownloadDir(dir) {
+    await wait(60);
+    state.downloadDir = (dir || '').trim() || DEFAULT_DOWNLOAD_DIR;
     persist();
     return this.getSnapshot();
   },

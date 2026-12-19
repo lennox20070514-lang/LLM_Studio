@@ -132,7 +132,7 @@ html, body {
 
 /* Sidebar */
 .sidebar {
-  width: 220px;
+  width: 212px;
   flex-shrink: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
@@ -149,7 +149,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 10px 16px;
+  padding: 4px 10px 18px;
 }
 
 .brand-mark {
@@ -189,15 +189,7 @@ html, body {
 .nav-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-}
-
-.nav-divider {
-  margin: 14px 10px 4px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-  letter-spacing: 0.03em;
+  gap: 3px;
 }
 
 .nav-item {
@@ -253,43 +245,8 @@ html, body {
 
 .sidebar-footer {
   margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-}
-
-.footer-tools {
-  display: flex;
-  gap: 6px;
-  padding: 0 2px;
-}
-
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.icon-btn:first-child {
-  flex: 1;
-}
-
-.icon-btn:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
 }
 
 /* Workspace */
@@ -321,19 +278,10 @@ html, body {
   gap: 12px;
 }
 
-.topbar-smart {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
 .live-status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   font-size: 13.5px;
 }
 
@@ -369,11 +317,6 @@ html, body {
 
 .live-model {
   font-weight: 600;
-}
-
-.live-meta {
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
 .meter-pill {
@@ -420,7 +363,7 @@ html, body {
 
 /* Main Content */
 .main-content {
-  max-width: 940px;
+  max-width: 920px;
   width: 100%;
   margin: 0 auto;
   padding: 28px 28px 48px;
@@ -445,13 +388,13 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .head-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
 }
 
 .btn-add-circle {
@@ -473,27 +416,37 @@ html, body {
   color: var(--accent);
 }
 
-.gateway-chip {
+/* Modality Sub-tabs */
+.subtab-bar {
+  margin-bottom: 18px;
+}
+
+.subtab-seg {
+  padding: 4px;
+  border-radius: 11px;
+  gap: 3px;
+}
+
+.subtab-seg .seg-btn {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  height: 30px;
+  padding: 0 14px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: all 0.15s ease;
+  gap: 6px;
 }
 
-.gateway-chip:hover {
-  border-color: var(--accent-border);
-  color: var(--text-primary);
+.subtab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  display: none;
 }
 
-.chip-sep {
-  color: var(--text-tertiary);
+.subtab-dot.on {
+  display: inline-block;
 }
 
 /* Cards */
@@ -507,7 +460,7 @@ html, body {
 /* Control Card */
 .control-card {
   padding: 18px 20px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -556,7 +509,8 @@ html, body {
   transition: all 0.14s ease;
 }
 
-#stats-mode-seg .seg-btn {
+#stats-mode-seg .seg-btn,
+#theme-segmented .seg-btn {
   font-family: var(--font-sans);
 }
 
@@ -611,14 +565,6 @@ html, body {
 
 .state-chip.on {
   color: var(--accent);
-}
-
-.pill-static {
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
 }
 
 /* Benchmark Strip */
@@ -793,8 +739,6 @@ button:disabled {
   font-weight: 500;
   padding: 3px 9px;
   border-radius: 999px;
-  background: var(--bg-subtle);
-  color: var(--text-tertiary);
   white-space: nowrap;
 }
 
@@ -854,11 +798,14 @@ button:disabled {
   padding: 36px 24px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
   color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 14px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -867,22 +814,6 @@ button:disabled {
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
-}
-
-/* Multimodal Smart Bar */
-.mm-bar-card {
-  padding: 14px 18px;
-  margin-bottom: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.mm-bar-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 
 /* API Keys */
@@ -966,7 +897,7 @@ button:disabled {
 .inline-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
@@ -1245,7 +1176,53 @@ button:disabled {
   transition: width 0.35s ease;
 }
 
-/* Environment & Mirrors */
+/* Settings */
+.settings-card {
+  padding: 18px 20px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.setting-row-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.setting-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.setting-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.path-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.settings-debug-bar {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
+
 .kv-list {
   margin-top: 14px;
   display: flex;
@@ -1464,7 +1441,7 @@ button:disabled {
 }
 
 @media (max-width: 860px) {
-  .sidebar { width: 184px; }
+  .sidebar { width: 176px; }
   .model-list, .split-grid, .endpoint-grid { grid-template-columns: 1fr; }
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 12px; }
 }

@@ -1,15 +1,15 @@
-import { mockApi as api, MODEL_CATALOG, estimateModelVram } from './mock-api.js';
+import { mockApi as api, MODEL_CATALOG, DEFAULT_DOWNLOAD_DIR, estimateModelVram } from './mock-api.js';
 
-const CATEGORY_META = {
-  llm: { title: '语言推理', route: '' },
-  audio: { title: '语音', route: '/v1/audio/*' },
-  image: { title: '图像', route: '/v1/images/generations' },
-  video: { title: '视频', route: '/v1/videos/generations' }
+const CATEGORY_LABEL = {
+  llm: '语言',
+  audio: '语音',
+  image: '图像',
+  video: '视频'
 };
 
 let snap = null;
-let currentView = 'llm';
-let modalCategory = 'llm';
+let currentView = 'models';
+let activeCategory = 'llm';
 let statsMode = 'daily';
 let busyModelId = null;
 let isBenchRunning = false;
@@ -47,7 +47,7 @@ function showToast(text) {
     el.style.transform = 'translateY(6px)';
     el.style.transition = 'all 0.16s ease';
     setTimeout(() => el.remove(), 180);
-  }, 2100);
+  }, 2000);
 }
 
 async function copyText(text, btnEl, toastMsg = '已复制') {
@@ -76,65 +76,44 @@ async function copyText(text, btnEl, toastMsg = '已复制') {
 function setTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('llm_station_theme', theme);
-  const isDark = theme === 'dark';
-  $('#icon-sun').classList.toggle('hidden', !isDark);
-  $('#icon-moon').classList.toggle('hidden', isDark);
-  $('#theme-label').textContent = isDark ? '浅色' : '深色';
+  $$('#theme-segmented .seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.themeVal === theme);
+  });
 }
 
 function switchView(view) {
   currentView = view;
   $$('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+}
 
-  const isMM = view === 'audio' || view === 'image' || view === 'video';
-  $$('.view').forEach((v) => v.classList.remove('active'));
-  if (isMM) {
-    renderMultimodalView(view);
-    $('#view-multimodal').classList.add('active');
-  } else {
-    $(`#view-${view}`).classList.add('active');
-  }
+function switchCategory(cat) {
+  activeCategory = cat;
+  renderModelsView();
 }
 
 function renderTopbar() {
   const running = getRunningModels();
   const dot = $('#top-status-dot');
-
-  // Update sidebar category dots
-  ['llm', 'audio', 'image', 'video'].forEach((cat) => {
-    const navDot = $(`#nav-dot-${cat}`);
-    if (navDot) navDot.classList.toggle('on', getRunningModels(cat).length > 0);
-  });
+  const navDot = $('#nav-dot-models');
 
   dot.className = 'pulse-dot';
   if (busyModelId) {
     dot.classList.add('loading');
     $('#top-model-name').textContent = '切换中…';
-    $('#top-model-meta').textContent = '';
     $('#btn-top-stop').classList.add('hidden');
   } else if (running.length > 0) {
     dot.classList.add('running');
+    navDot.classList.add('on');
     $('#top-model-name').textContent = running.map((m) => m.name).join(' + ');
-    const llm = running.find((m) => m.category === 'llm');
-    $('#top-model-meta').textContent = llm
-      ? `${snap.activeConfig.ctxSize / 1024}K · ${snap.activeConfig.thinking ? '思考' : '快速'}`
-      : `${running.length} 运行中`;
-    $('#btn-top-stop').classList.remove('hidden');
+    const stopBtn = $('#btn-top-stop');
+    stopBtn.textContent = running.length > 1 ? '全部停止' : '停止';
+    stopBtn.classList.remove('hidden');
   } else {
+    navDot.classList.remove('on');
     $('#top-model-name').textContent = '待机';
-    $('#top-model-meta').textContent = '';
     $('#btn-top-stop').classList.add('hidden');
   }
-
-  // Smart modality sync
-  const sm = snap.smartModality;
-  ['#toggle-smart-modality', '#toggle-mm-smart'].forEach((sel) => {
-    const el = $(sel);
-    if (el) {
-      el.classList.toggle('on', sm);
-      el.setAttribute('aria-checked', String(sm));
-    }
-  });
 
   const pct = Math.min(100, (snap.vramUsedGb / snap.hardware.vramTotalGb) * 100);
   const bar = $('#top-vram-bar');
@@ -163,14 +142,18 @@ function buildModelCard(m) {
     speedHtml = `<span class="stat-pair mono"><strong>${m.estMetric}</strong></span>`;
   }
 
+  const badgeHtml = isLoading
+    ? '<span class="status-badge loading">加载中…</span>'
+    : isRunning
+    ? '<span class="status-badge running">运行中</span>'
+    : '';
+
   const card = document.createElement('div');
   card.className = `model-card${isRunning ? ' active' : ''}`;
   card.innerHTML = `
     <div class="model-card-head">
       <div class="model-name">${m.name}</div>
-      <span class="status-badge ${isLoading ? 'loading' : isRunning ? 'running' : ''}">
-        ${isLoading ? '加载中…' : isRunning ? '运行中' : '未启用'}
-      </span>
+      ${badgeHtml}
     </div>
     <div class="model-card-bottom">
       <div class="model-core-stats">
@@ -190,57 +173,63 @@ function buildModelCard(m) {
   return card;
 }
 
-function renderLLMView() {
-  const activeLlm = getRunningModels('llm')[0];
+function renderModelsView() {
+  // Smart modality switch
+  const sm = snap.smartModality;
+  const smSw = $('#toggle-smart-modality');
+  smSw.classList.toggle('on', sm);
+  smSw.setAttribute('aria-checked', String(sm));
 
-  $$('#ctx-segmented .seg-btn').forEach((btn) => {
-    const val = Number(btn.dataset.ctx);
-    btn.classList.toggle('active', val === snap.activeConfig.ctxSize);
-    btn.disabled = !activeLlm || Boolean(busyModelId);
+  // Sub-tabs state & active category dots
+  $$('#model-subtabs .seg-btn').forEach((btn) => {
+    const cat = btn.dataset.cat;
+    btn.classList.toggle('active', cat === activeCategory);
+    const dot = $(`#subdot-${cat}`);
+    if (dot) dot.classList.toggle('on', getRunningModels(cat).length > 0);
   });
 
-  const thinkOn = snap.activeConfig.thinking;
-  const sw = $('#toggle-thinking');
-  sw.classList.toggle('on', thinkOn);
-  sw.setAttribute('aria-checked', String(thinkOn));
-  const chip = $('#thinking-state-chip');
-  chip.textContent = thinkOn ? '开' : '关';
-  chip.classList.toggle('on', thinkOn);
+  // Show LLM control card only on 语言 tab
+  const isLlm = activeCategory === 'llm';
+  $('#llm-control-card').classList.toggle('hidden', !isLlm);
 
-  const bench = activeLlm ? snap.benchmarks[activeLlm.id] : null;
-  if (!isBenchRunning) {
-    $('#bench-gen').textContent = bench ? bench.genTps.toFixed(1) : '--';
-    $('#bench-prefill').textContent = bench ? bench.prefillTps : '--';
-    $('#bench-ttft').textContent = bench ? bench.ttftMs : '--';
+  if (isLlm) {
+    const activeLlm = getRunningModels('llm')[0];
+    $$('#ctx-segmented .seg-btn').forEach((btn) => {
+      const val = Number(btn.dataset.ctx);
+      btn.classList.toggle('active', val === snap.activeConfig.ctxSize);
+      btn.disabled = !activeLlm || Boolean(busyModelId);
+    });
+
+    const thinkOn = snap.activeConfig.thinking;
+    const sw = $('#toggle-thinking');
+    sw.classList.toggle('on', thinkOn);
+    sw.setAttribute('aria-checked', String(thinkOn));
+    const chip = $('#thinking-state-chip');
+    chip.textContent = thinkOn ? '开' : '关';
+    chip.classList.toggle('on', thinkOn);
+
+    const bench = activeLlm ? snap.benchmarks[activeLlm.id] : null;
+    if (!isBenchRunning) {
+      $('#bench-gen').textContent = bench ? bench.genTps.toFixed(1) : '--';
+      $('#bench-prefill').textContent = bench ? bench.prefillTps : '--';
+      $('#bench-ttft').textContent = bench ? bench.ttftMs : '--';
+    }
+    $('#btn-run-bench').disabled = !activeLlm || isBenchRunning || Boolean(busyModelId);
   }
-  $('#btn-run-bench').disabled = !activeLlm || isBenchRunning || Boolean(busyModelId);
 
+  // Models Grid for current category
   const list = $('#model-list');
   list.innerHTML = '';
-  snap.models.filter((m) => m.category === 'llm').forEach((m) => list.appendChild(buildModelCard(m)));
-}
-
-function renderMultimodalView(category) {
-  const meta = CATEGORY_META[category];
-  $('#mm-title').textContent = meta.title;
-  $('#mm-route').textContent = meta.route;
-  $('#btn-mm-add').dataset.openAdd = category;
-  $('#mm-sched-status').textContent = snap.smartModality
-    ? '显存充足时并行 · 不足时自动腾换'
-    : '仅在显存充足时并行';
-
-  const list = $('#mm-model-list');
-  list.innerHTML = '';
-  const items = snap.models.filter((m) => m.category === category);
+  const items = snap.models.filter((m) => m.category === activeCategory);
 
   if (!items.length) {
     const empty = document.createElement('button');
     empty.className = 'empty-slot-card';
     empty.innerHTML = `
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-      <span>添加${meta.title}模型</span>
+      <span>添加${CATEGORY_LABEL[activeCategory]}模型</span>
     `;
-    empty.addEventListener('click', () => openAddModal(category));
+    empty.addEventListener('click', () => openAddModal(activeCategory));
     list.appendChild(empty);
     return;
   }
@@ -431,15 +420,21 @@ function renderStatsView() {
     .join('');
 }
 
-function renderEnvView() {
+function renderSettingsView() {
+  const curTheme = document.documentElement.getAttribute('data-theme') || 'light';
+  $$('#theme-segmented .seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.themeVal === curTheme);
+  });
+
+  $('#input-download-path').value = snap.downloadDir || DEFAULT_DOWNLOAD_DIR;
+
   const hw = snap.hardware;
   const rows = [
     ['GPU', hw.gpu],
     ['显存', `${hw.vramTotalGb.toFixed(0)} GB`],
     ['内存', `${hw.ramGb} GB`],
     ['驱动 / CUDA', hw.driver],
-    ['推理内核', hw.runtime],
-    ['数据目录', hw.dataDir]
+    ['推理内核', hw.runtime]
   ];
   $('#env-hw-list').innerHTML = rows
     .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${k}</span><span class="mono">${v}</span></div>`)
@@ -461,9 +456,9 @@ function renderEnvView() {
 }
 
 function openAddModal(category) {
-  modalCategory = category;
+  activeCategory = category;
   const mirror = snap.mirrors.find((m) => m.id === snap.activeMirror);
-  $('#modal-title').textContent = `添加${CATEGORY_META[category].title}模型`;
+  $('#modal-title').textContent = `添加${CATEGORY_LABEL[category]}模型`;
   $('#modal-mirror-badge').textContent = mirror ? mirror.name : 'ModelScope';
   $('#input-custom-repo').value = '';
   renderCatalog();
@@ -475,7 +470,7 @@ function closeAddModal() {
 }
 
 function renderCatalog() {
-  const items = MODEL_CATALOG[modalCategory] || [];
+  const items = MODEL_CATALOG[activeCategory] || [];
   const list = $('#catalog-list');
   list.innerHTML = '';
 
@@ -505,13 +500,10 @@ function renderCatalog() {
 
 function renderAll() {
   renderTopbar();
-  renderLLMView();
-  if (currentView === 'audio' || currentView === 'image' || currentView === 'video') {
-    renderMultimodalView(currentView);
-  }
+  renderModelsView();
   renderKeysView();
   renderStatsView();
-  renderEnvView();
+  renderSettingsView();
   if (!$('#add-modal').classList.contains('hidden')) {
     renderCatalog();
   }
@@ -546,7 +538,7 @@ async function handleModelAction(action, id) {
 async function handleBenchmark() {
   if (!getRunningModels('llm').length || isBenchRunning) return;
   isBenchRunning = true;
-  renderLLMView();
+  renderModelsView();
   $('#bench-gen').textContent = '…';
   try {
     const { result, snapshot } = await api.runBenchmark((cur) => {
@@ -567,42 +559,35 @@ function bindEvents() {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
-  $('#btn-theme').addEventListener('click', () => {
-    const cur = document.documentElement.getAttribute('data-theme');
-    setTheme(cur === 'dark' ? 'light' : 'dark');
+  // Model sub-tabs
+  $$('#model-subtabs .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchCategory(btn.dataset.cat));
   });
 
-  $('#btn-reset-mock').addEventListener('click', async () => {
-    snap = await api.reset();
-    confirmingDeleteKeys.clear();
-    downloadingIds.clear();
-    renderAll();
-    showToast('已重置模拟数据');
-  });
-
-  $('#chip-copy-base').addEventListener('click', () => {
-    copyText(snap.gateway.baseUrl, null, '已复制 Base URL');
-  });
-
-  // Top stop all
+  // Top stop
   $('#btn-top-stop').addEventListener('click', async () => {
     busyModelId = '__stopping__';
     renderAll();
     snap = await api.stopModel();
     busyModelId = null;
     renderAll();
-    showToast('已全部停止 · 显存已释放');
+    showToast('已停止 · 显存已释放');
   });
 
-  // Smart modality toggles (topbar + multimodal view synced)
-  const onToggleSmart = async () => {
+  // Smart modality toggle (Models page header)
+  $('#toggle-smart-modality').addEventListener('click', async () => {
     const next = !snap.smartModality;
     snap = await api.toggleSmartModality(next);
     renderAll();
     showToast(next ? '智能模态已开启' : '智能模态已关闭');
-  };
-  $('#toggle-smart-modality').addEventListener('click', onToggleSmart);
-  $('#toggle-mm-smart').addEventListener('click', onToggleSmart);
+  });
+
+  // Add model (+)
+  $('#btn-add-model').addEventListener('click', () => openAddModal(activeCategory));
+  $('#btn-close-modal').addEventListener('click', closeAddModal);
+  $('#add-modal').addEventListener('click', (e) => {
+    if (e.target.id === 'add-modal') closeAddModal();
+  });
 
   // Context switch
   $$('#ctx-segmented .seg-btn').forEach((btn) => {
@@ -630,37 +615,21 @@ function bindEvents() {
   // Benchmark
   $('#btn-run-bench').addEventListener('click', handleBenchmark);
 
-  // Model cards start/stop (both LLM & multimodal)
+  // Model cards start / stop
   $('#model-list').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-action]');
     if (btn) handleModelAction(btn.dataset.action, btn.dataset.id);
-  });
-  $('#mm-model-list').addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-action]');
-    if (btn) handleModelAction(btn.dataset.action, btn.dataset.id);
-  });
-
-  // Open add modal (+)
-  $$('[data-open-add]').forEach((btn) => {
-    btn.addEventListener('click', () => openAddModal(btn.dataset.openAdd));
-  });
-  $('#btn-mm-add').addEventListener('click', () => {
-    openAddModal($('#btn-mm-add').dataset.openAdd || 'audio');
-  });
-  $('#btn-close-modal').addEventListener('click', closeAddModal);
-  $('#add-modal').addEventListener('click', (e) => {
-    if (e.target.id === 'add-modal') closeAddModal();
   });
 
   // Catalog download
   $('#catalog-list').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-download-id]');
     if (!btn) return;
-    const item = (MODEL_CATALOG[modalCategory] || []).find((x) => x.id === btn.dataset.downloadId);
+    const item = (MODEL_CATALOG[activeCategory] || []).find((x) => x.id === btn.dataset.downloadId);
     if (!item || downloadingIds.has(item.id)) return;
     downloadingIds.set(item.id, 5);
     renderCatalog();
-    snap = await api.downloadModel(modalCategory, item, (pct) => {
+    snap = await api.downloadModel(activeCategory, item, (pct) => {
       downloadingIds.set(item.id, pct);
       renderCatalog();
     });
@@ -677,14 +646,14 @@ function bindEvents() {
     const customItem = {
       id: 'custom-' + Date.now(),
       name,
-      vramGb: modalCategory === 'llm' ? 5.5 : 4.5,
-      estTps: modalCategory === 'llm' ? 70 : null,
-      estMetric: modalCategory === 'llm' ? null : '预估',
+      vramGb: activeCategory === 'llm' ? 5.5 : 4.5,
+      estTps: activeCategory === 'llm' ? 70 : null,
+      estMetric: activeCategory === 'llm' ? null : '预估',
       defaultCtx: 16384
     };
     $('#input-custom-repo').value = '';
     showToast(`开始下载 ${name}…`);
-    snap = await api.downloadModel(modalCategory, customItem);
+    snap = await api.downloadModel(activeCategory, customItem);
     renderAll();
     closeAddModal();
     showToast(`${name} 已添加`);
@@ -771,13 +740,44 @@ function bindEvents() {
     showToast(`已记录模拟请求 · +${fmtNum(total)} tok`);
   });
 
-  // Mirror select
+  // Settings: Theme
+  $$('#theme-segmented .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setTheme(btn.dataset.themeVal);
+      showToast(btn.dataset.themeVal === 'dark' ? '已切换深色主题' : '已切换浅色主题');
+    });
+  });
+
+  // Settings: Download path
+  $('#btn-save-path').addEventListener('click', async () => {
+    const dir = $('#input-download-path').value;
+    snap = await api.updateDownloadDir(dir);
+    renderSettingsView();
+    showToast('下载路径已保存');
+  });
+
+  $('#btn-reset-path').addEventListener('click', async () => {
+    snap = await api.updateDownloadDir(DEFAULT_DOWNLOAD_DIR);
+    renderSettingsView();
+    showToast('已恢复默认路径');
+  });
+
+  // Settings: Mirror select
   $('#env-mirror-list').addEventListener('click', async (e) => {
     const item = e.target.closest('.mirror-item[data-mirror]');
     if (!item) return;
     snap = await api.setMirror(item.dataset.mirror);
-    renderEnvView();
+    renderSettingsView();
     showToast('镜像源已切换');
+  });
+
+  // Settings: Reset mock
+  $('#btn-reset-mock').addEventListener('click', async () => {
+    snap = await api.reset();
+    confirmingDeleteKeys.clear();
+    downloadingIds.clear();
+    renderAll();
+    showToast('已重置模拟数据');
   });
 }
 
