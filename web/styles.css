@@ -535,7 +535,74 @@ html, body {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  transition: background 0.18s ease;
+  outline: none;
+  transition: background 0.18s ease, box-shadow 0.15s ease;
+}
+
+.switch:focus-visible {
+  box-shadow: 0 0 0 2px var(--bg-page), 0 0 0 4px var(--accent);
+}
+
+/* Inline Help Tooltip (?) */
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.help-tip {
+  position: relative;
+  top: -4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: help;
+  user-select: none;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.help-tip:hover,
+.help-tip:focus-visible {
+  color: var(--text-primary);
+  border-color: var(--text-secondary);
+  outline: none;
+}
+
+.help-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -8px;
+  width: 248px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--text-primary);
+  color: var(--bg-page);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  box-shadow: var(--shadow-lg);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.help-tip:hover .help-popover,
+.help-tip:focus-visible .help-popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .switch.on {
@@ -818,17 +885,15 @@ button:disabled {
 
 /* API Keys */
 .endpoint-card {
-  padding: 18px 20px;
+  padding: 16px 20px;
   margin-bottom: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .endpoint-grid {
-  display: grid;
-  grid-template-columns: 1.5fr 0.8fr 1fr;
-  gap: 16px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 36px;
 }
 
 .ep-cell {

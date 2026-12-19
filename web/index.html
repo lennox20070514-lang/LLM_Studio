@@ -79,12 +79,17 @@
           <div class="page-head">
             <h1 class="serif-title">模型</h1>
             <div class="head-actions">
-              <label class="inline-toggle">
-                <span>智能模态</span>
+              <div class="inline-toggle">
+                <span class="label-with-tip">
+                  <span>智能模态</span>
+                  <span class="help-tip" tabindex="0" aria-label="智能模态说明">?
+                    <span class="help-popover">显存充足时多模态并行运行；显存不足时自动腾换显存（空间换时间），空闲后按需恢复主模型。</span>
+                  </span>
+                </span>
                 <button class="switch on" id="toggle-smart-modality" role="switch" aria-checked="true">
                   <span class="switch-thumb"></span>
                 </button>
-              </label>
+              </div>
               <button class="btn-add-circle" id="btn-add-model" title="添加 / 下载模型" aria-label="添加模型">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
@@ -170,10 +175,16 @@
         <section class="view" id="view-keys">
           <div class="page-head">
             <h1 class="serif-title">API Keys</h1>
-            <button class="btn-primary" id="btn-open-new-key">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              <span>新建 Key</span>
-            </button>
+            <div class="head-actions">
+              <label class="inline-toggle">
+                <span>局域网访问</span>
+                <button class="switch" id="toggle-lan" role="switch" aria-checked="false"><span class="switch-thumb"></span></button>
+              </label>
+              <button class="btn-primary" id="btn-open-new-key">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>新建 Key</span>
+              </button>
+            </div>
           </div>
 
           <!-- Unified Endpoint Card -->
@@ -183,29 +194,21 @@
                 <span class="ep-label">Base URL</span>
                 <div class="ep-val-row">
                   <code class="mono" id="ep-base-url">http://127.0.0.1:8787/v1</code>
-                  <button class="copy-btn" data-copy="http://127.0.0.1:8787/v1">复制</button>
+                  <button class="copy-btn" id="btn-copy-base" data-copy="http://127.0.0.1:8787/v1">复制</button>
                 </div>
               </div>
               <div class="ep-cell">
-                <span class="ep-label">Model</span>
+                <span class="ep-label label-with-tip">
+                  <span>Model</span>
+                  <span class="help-tip" tabindex="0" aria-label="Model 说明">?
+                    <span class="help-popover">客户端固定填写 local，切换本地模型后无需二次修改配置。</span>
+                  </span>
+                </span>
                 <div class="ep-val-row">
                   <code class="mono accent-text">local</code>
                   <button class="copy-btn" data-copy="local">复制</button>
                 </div>
               </div>
-              <div class="ep-cell">
-                <span class="ep-label">当前路由</span>
-                <div class="ep-val-row">
-                  <span class="route-pill" id="ep-active-target">Qwen3.5-9B</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="endpoint-switches">
-              <label class="inline-toggle">
-                <span>允许局域网访问</span>
-                <button class="switch" id="toggle-lan" role="switch" aria-checked="false"><span class="switch-thumb"></span></button>
-              </label>
             </div>
           </div>
 

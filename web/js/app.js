@@ -238,9 +238,11 @@ function renderModelsView() {
 }
 
 function renderKeysView() {
-  const running = getRunningModels();
-  $('#ep-base-url').textContent = snap.gateway.baseUrl;
-  $('#ep-active-target').textContent = running.length ? running.map((m) => m.name).join(' + ') : '待机';
+  const effectiveUrl = snap.gateway.allowLan
+    ? 'http://192.168.1.24:8787/v1'
+    : snap.gateway.baseUrl;
+  $('#ep-base-url').textContent = effectiveUrl;
+  $('#btn-copy-base').dataset.copy = effectiveUrl;
 
   const lanSw = $('#toggle-lan');
   lanSw.classList.toggle('on', snap.gateway.allowLan);
