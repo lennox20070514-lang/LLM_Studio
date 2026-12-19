@@ -70,7 +70,7 @@ def discover_gguf_models(extra_download_dir: str | None = None) -> list[dict[str
             model_id, display_name = _clean_model_display(f.stem)
             if model_id in found:
                 continue
-            default_ctx = 16384 if size_gb > 7.5 else 32768
+            default_ctx = 16384 if size_gb > 7.5 else 65536
             found[model_id] = {
                 "id": model_id,
                 "category": "llm",
@@ -156,6 +156,8 @@ class LlamaRuntime:
                 str(INTERNAL_PORT),
                 "-ngl",
                 "99",
+                "-np",
+                "1",
                 "-c",
                 str(ctx_size),
                 "-fa",
