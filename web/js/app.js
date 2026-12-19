@@ -1,35 +1,19 @@
-import { mockApi as api } from './mock-api.js';
+import { mockApi as api, MODEL_CATALOG, estimateModelVram } from './mock-api.js';
 
-const MULTIMODAL_META = {
-  audio: {
-    title: '语音',
-    engine: 'CosyVoice 2 · SenseVoice',
-    route: 'POST /v1/audio/speech  ·  POST /v1/audio/transcriptions',
-    flowRun: '拉起语音服务 (~3 GB)',
-    candidates: ['CosyVoice 2 (TTS)', 'Fish Speech (TTS)', 'SenseVoice (ASR)', 'faster-whisper (ASR)']
-  },
-  image: {
-    title: '图像',
-    engine: 'ComfyUI Headless API',
-    route: 'POST /v1/images/generations',
-    flowRun: '拉起 ComfyUI 生图 (~9 GB)',
-    candidates: ['FLUX.1 FP8 / GGUF', 'Qwen-Image 量化版', '工作流 JSON 模板']
-  },
-  video: {
-    title: '视频',
-    engine: 'ComfyUI Video Queue',
-    route: 'POST /v1/videos/generations',
-    flowRun: '拉起 Wan 视频推理 (~11 GB)',
-    candidates: ['Wan 2.2 5B (480p)', 'Wan 14B GGUF 量化', 'RIFE 插帧 / 超分']
-  }
+const CATEGORY_META = {
+  llm: { title: '语言推理', route: '' },
+  audio: { title: '语音', route: '/v1/audio/*' },
+  image: { title: '图像', route: '/v1/images/generations' },
+  video: { title: '视频', route: '/v1/videos/generations' }
 };
 
 let snap = null;
 let currentView = 'llm';
+let modalCategory = 'llm';
 let statsMode = 'daily';
 let busyModelId = null;
 let isBenchRunning = false;
-const revealedKeys = new Set();
+const downloadingIds = new Map();
 const confirmingDeleteKeys = new Set();
 
 const $ = (sel) => document.querySelector(sel);
@@ -46,6 +30,12 @@ function maskSecret(s) {
   return `${s.slice(0, 12)}••••${s.slice(-4)}`;
 }
 
+function getRunningModels(category) {
+  return snap.models.filter(
+    (m) => snap.runningModelIds.includes(m.id) && (!category || m.category === category)
+  );
+}
+
 function showToast(text) {
   const stack = $('#toast-stack');
   const el = document.createElement('div');
@@ -57,7 +47,7 @@ function showToast(text) {
     el.style.transform = 'translateY(6px)';
     el.style.transition = 'all 0.16s ease';
     setTimeout(() => el.remove(), 180);
-  }, 1900);
+  }, 2100);
 }
 
 async function copyText(text, btnEl, toastMsg = '已复制') {
@@ -96,10 +86,10 @@ function switchView(view) {
   currentView = view;
   $$('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
 
-  const isMM = view in MULTIMODAL_META;
+  const isMM = view === 'audio' || view === 'image' || view === 'video';
   $$('.view').forEach((v) => v.classList.remove('active'));
   if (isMM) {
-    renderMultimodal(view);
+    renderMultimodalView(view);
     $('#view-multimodal').classList.add('active');
   } else {
     $(`#view-${view}`).classList.add('active');
@@ -107,9 +97,14 @@ function switchView(view) {
 }
 
 function renderTopbar() {
-  const activeModel = snap.models.find((m) => m.id === snap.activeModelId);
+  const running = getRunningModels();
   const dot = $('#top-status-dot');
-  const navDot = $('#nav-llm-dot');
+
+  // Update sidebar category dots
+  ['llm', 'audio', 'image', 'video'].forEach((cat) => {
+    const navDot = $(`#nav-dot-${cat}`);
+    if (navDot) navDot.classList.toggle('on', getRunningModels(cat).length > 0);
+  });
 
   dot.className = 'pulse-dot';
   if (busyModelId) {
@@ -117,43 +112,93 @@ function renderTopbar() {
     $('#top-model-name').textContent = '切换中…';
     $('#top-model-meta').textContent = '';
     $('#btn-top-stop').classList.add('hidden');
-  } else if (activeModel) {
+  } else if (running.length > 0) {
     dot.classList.add('running');
-    navDot.classList.add('on');
-    $('#top-model-name').textContent = activeModel.name;
-    $('#top-model-meta').textContent = `${snap.activeConfig.ctxSize / 1024}K · ${snap.activeConfig.thinking ? '思考' : '快速'}`;
+    $('#top-model-name').textContent = running.map((m) => m.name).join(' + ');
+    const llm = running.find((m) => m.category === 'llm');
+    $('#top-model-meta').textContent = llm
+      ? `${snap.activeConfig.ctxSize / 1024}K · ${snap.activeConfig.thinking ? '思考' : '快速'}`
+      : `${running.length} 运行中`;
     $('#btn-top-stop').classList.remove('hidden');
   } else {
-    navDot.classList.remove('on');
     $('#top-model-name').textContent = '待机';
-    $('#top-model-meta').textContent = '0 模型驻留';
+    $('#top-model-meta').textContent = '';
     $('#btn-top-stop').classList.add('hidden');
   }
+
+  // Smart modality sync
+  const sm = snap.smartModality;
+  ['#toggle-smart-modality', '#toggle-mm-smart'].forEach((sel) => {
+    const el = $(sel);
+    if (el) {
+      el.classList.toggle('on', sm);
+      el.setAttribute('aria-checked', String(sm));
+    }
+  });
 
   const pct = Math.min(100, (snap.vramUsedGb / snap.hardware.vramTotalGb) * 100);
   const bar = $('#top-vram-bar');
   bar.style.width = `${pct.toFixed(1)}%`;
   bar.classList.toggle('high', pct >= 82);
   $('#top-vram-val').textContent = `${snap.vramUsedGb.toFixed(1)} / ${snap.hardware.vramTotalGb.toFixed(1)} GB`;
+}
 
-  const bench = activeModel ? snap.benchmarks[activeModel.id] : null;
-  if (!isBenchRunning) {
-    $('#top-speed-val').textContent = bench ? bench.genTps.toFixed(1) : '--';
+function buildModelCard(m) {
+  const isRunning = snap.runningModelIds.includes(m.id) && !busyModelId;
+  const isLoading = busyModelId === m.id;
+  const vram = estimateModelVram(m, m.category === 'llm' ? snap.activeConfig.ctxSize : null);
+
+  let speedHtml = '';
+  if (m.category === 'llm') {
+    const hasReal = typeof m.measuredTps === 'number';
+    const val = hasReal ? m.measuredTps.toFixed(1) : `~${m.estTps}`;
+    speedHtml = `
+      <span class="stat-pair mono">
+        <strong>${val}</strong>
+        <span>tok/s</span>
+        ${hasReal ? '' : '<span class="stat-est">预估</span>'}
+      </span>
+    `;
+  } else if (m.estMetric) {
+    speedHtml = `<span class="stat-pair mono"><strong>${m.estMetric}</strong></span>`;
   }
-  $('#btn-top-bench').disabled = !activeModel || isBenchRunning || Boolean(busyModelId);
+
+  const card = document.createElement('div');
+  card.className = `model-card${isRunning ? ' active' : ''}`;
+  card.innerHTML = `
+    <div class="model-card-head">
+      <div class="model-name">${m.name}</div>
+      <span class="status-badge ${isLoading ? 'loading' : isRunning ? 'running' : ''}">
+        ${isLoading ? '加载中…' : isRunning ? '运行中' : '未启用'}
+      </span>
+    </div>
+    <div class="model-card-bottom">
+      <div class="model-core-stats">
+        <span class="stat-pair mono">
+          <strong>${vram.toFixed(1)} GB</strong>
+          <span class="stat-est">显存</span>
+        </span>
+        ${speedHtml}
+      </div>
+      ${
+        isRunning
+          ? `<button class="btn-subtle btn-xs" data-action="stop" data-id="${m.id}">停止</button>`
+          : `<button class="btn-primary btn-xs" data-action="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
+      }
+    </div>
+  `;
+  return card;
 }
 
 function renderLLMView() {
-  const activeModel = snap.models.find((m) => m.id === snap.activeModelId);
+  const activeLlm = getRunningModels('llm')[0];
 
-  // Context segmented
   $$('#ctx-segmented .seg-btn').forEach((btn) => {
     const val = Number(btn.dataset.ctx);
     btn.classList.toggle('active', val === snap.activeConfig.ctxSize);
-    btn.disabled = !activeModel || Boolean(busyModelId);
+    btn.disabled = !activeLlm || Boolean(busyModelId);
   });
 
-  // Thinking toggle
   const thinkOn = snap.activeConfig.thinking;
   const sw = $('#toggle-thinking');
   sw.classList.toggle('on', thinkOn);
@@ -162,69 +207,51 @@ function renderLLMView() {
   chip.textContent = thinkOn ? '开' : '关';
   chip.classList.toggle('on', thinkOn);
 
-  // Bench readout
-  const bench = activeModel ? snap.benchmarks[activeModel.id] : null;
+  const bench = activeLlm ? snap.benchmarks[activeLlm.id] : null;
   if (!isBenchRunning) {
     $('#bench-gen').textContent = bench ? bench.genTps.toFixed(1) : '--';
     $('#bench-prefill').textContent = bench ? bench.prefillTps : '--';
     $('#bench-ttft').textContent = bench ? bench.ttftMs : '--';
   }
-  $('#btn-run-bench').disabled = !activeModel || isBenchRunning || Boolean(busyModelId);
+  $('#btn-run-bench').disabled = !activeLlm || isBenchRunning || Boolean(busyModelId);
 
-  // Models list
-  $('#llm-count-meta').textContent = `${snap.models.length} 个已就绪 · 单活互斥`;
   const list = $('#model-list');
   list.innerHTML = '';
+  snap.models.filter((m) => m.category === 'llm').forEach((m) => list.appendChild(buildModelCard(m)));
+}
 
-  snap.models.forEach((m) => {
-    const isRunning = snap.activeModelId === m.id && !busyModelId;
-    const isLoading = busyModelId === m.id;
-    const b = snap.benchmarks[m.id];
+function renderMultimodalView(category) {
+  const meta = CATEGORY_META[category];
+  $('#mm-title').textContent = meta.title;
+  $('#mm-route').textContent = meta.route;
+  $('#btn-mm-add').dataset.openAdd = category;
+  $('#mm-sched-status').textContent = snap.smartModality
+    ? '显存充足时并行 · 不足时自动腾换'
+    : '仅在显存充足时并行';
 
-    const card = document.createElement('div');
-    card.className = `model-card${isRunning ? ' active' : ''}`;
-    card.innerHTML = `
-      <div class="model-card-head">
-        <div>
-          <div class="model-name">${m.name}</div>
-          <div class="model-badges">
-            <span class="badge">${m.quant}</span>
-            <span class="badge">${m.sizeGb} GB</span>
-            <span class="badge ${m.fit === 'good' ? 'fit-good' : 'fit-tight'}">${m.fitLabel}</span>
-          </div>
-        </div>
-        <span class="status-badge ${isLoading ? 'loading' : isRunning ? 'running' : ''}">
-          ${isLoading ? '加载中…' : isRunning ? '运行中' : '未启用'}
-        </span>
-      </div>
-      <div class="model-metrics mono">
-        <span>默认 ${m.defaultCtx / 1024}K</span>
-        <span>·</span>
-        <span>${b ? b.genTps.toFixed(1) + ' tok/s' : '--'}</span>
-        <span>·</span>
-        <span>${fmtNum(m.tokens)} tok</span>
-      </div>
-      <div class="model-card-foot">
-        <span class="model-file mono" title="${m.file}">${m.file}</span>
-        ${
-          isRunning
-            ? `<button class="btn-subtle btn-xs" data-action="stop" data-id="${m.id}">停止</button>`
-            : `<button class="btn-primary btn-xs" data-action="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
-        }
-      </div>
+  const list = $('#mm-model-list');
+  list.innerHTML = '';
+  const items = snap.models.filter((m) => m.category === category);
+
+  if (!items.length) {
+    const empty = document.createElement('button');
+    empty.className = 'empty-slot-card';
+    empty.innerHTML = `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <span>添加${meta.title}模型</span>
     `;
-    list.appendChild(card);
-  });
+    empty.addEventListener('click', () => openAddModal(category));
+    list.appendChild(empty);
+    return;
+  }
+
+  items.forEach((m) => list.appendChild(buildModelCard(m)));
 }
 
 function renderKeysView() {
-  const activeModel = snap.models.find((m) => m.id === snap.activeModelId);
+  const running = getRunningModels();
   $('#ep-base-url').textContent = snap.gateway.baseUrl;
-  $('#ep-active-target').textContent = activeModel ? activeModel.name : '未启动（待机）';
-
-  const authSw = $('#toggle-require-auth');
-  authSw.classList.toggle('on', snap.gateway.requireAuth);
-  authSw.setAttribute('aria-checked', String(snap.gateway.requireAuth));
+  $('#ep-active-target').textContent = running.length ? running.map((m) => m.name).join(' + ') : '待机';
 
   const lanSw = $('#toggle-lan');
   lanSw.classList.toggle('on', snap.gateway.allowLan);
@@ -234,27 +261,22 @@ function renderKeysView() {
   container.innerHTML = '';
 
   if (!snap.keys.length) {
-    container.innerHTML = `<div class="key-row"><span class="muted-text">暂无 Key，点击右上角「新建 Key」</span></div>`;
+    container.innerHTML = `<div class="key-row"><span class="muted-text">暂无 Key</span></div>`;
     return;
   }
 
   snap.keys.forEach((k) => {
-    const shown = revealedKeys.has(k.id);
     const confirming = confirmingDeleteKeys.has(k.id);
-    const scopeLabels = { llm: '语言', audio: '语音', image: '图像', video: '视频' };
-    const scopesHtml = k.scopes.map((s) => `<span class="badge">${scopeLabels[s] || s}</span>`).join('');
-
     const row = document.createElement('div');
     row.className = `key-row${k.enabled ? '' : ' disabled'}`;
     row.innerHTML = `
       <div class="key-info">
         <div class="key-title-line">
           <span class="key-name">${k.name}</span>
-          ${scopesHtml}
           ${k.enabled ? '' : '<span class="badge">已暂停</span>'}
         </div>
         <div class="key-secret-line mono">
-          <span>${shown ? k.secret : maskSecret(k.secret)}</span>
+          <span>${maskSecret(k.secret)}</span>
           <span>·</span>
           <span>${k.requests} 次</span>
           <span>·</span>
@@ -262,9 +284,7 @@ function renderKeysView() {
         </div>
       </div>
       <div class="key-actions">
-        <button class="copy-btn" data-key-action="reveal" data-id="${k.id}">${shown ? '隐藏' : '查看'}</button>
-        <button class="copy-btn" data-key-action="copy" data-id="${k.id}">复制 Key</button>
-        <button class="copy-btn" data-key-action="copy-env" data-id="${k.id}">复制 .env</button>
+        <button class="copy-btn" data-key-action="copy" data-id="${k.id}">复制</button>
         <button class="switch ${k.enabled ? 'on' : ''}" data-key-action="toggle" data-id="${k.id}" title="启用 / 暂停">
           <span class="switch-thumb"></span>
         </button>
@@ -318,10 +338,8 @@ function renderStatsView() {
     .map((k) => `<div class="kpi-item"><div class="kpi-val">${k.val}</div><div class="kpi-label">${k.label}</div></div>`)
     .join('');
 
-  // Mode segmented state
   $$('#stats-mode-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === statsMode));
 
-  // Build 7-row matrix
   const grid = $('#matrix-grid');
   grid.innerHTML = '';
 
@@ -341,7 +359,6 @@ function renderStatsView() {
       grid.appendChild(dot);
     });
   } else {
-    // 52 weeks x 7 rows bar-dot matrix (ChatGPT / agy_token_shower style)
     const weeks = [];
     for (let w = 0; w < 52; w++) {
       const slice = days.slice(w * 7, w * 7 + 7);
@@ -359,19 +376,17 @@ function renderStatsView() {
     series.forEach((w) => {
       const filledRows = w.val === 0 ? 0 : Math.max(1, Math.round((w.val / maxW) * 7));
       for (let r = 0; r < 7; r++) {
-        // Fill from bottom (row 6) upward
         const lit = 6 - r < filledRows;
         const dot = document.createElement('div');
         dot.className = `matrix-dot ${lit ? (statsMode === 'cumulative' ? 'l3' : 'l4') : ''}`;
         dot.addEventListener('mouseenter', () => {
-          $('#matrix-readout').textContent = `${w.start} ~ ${w.end} · ${statsMode === 'cumulative' ? '累计' : '周计'} ${fmtNum(w.val)} tok · ${w.reqs} 次调用`;
+          $('#matrix-readout').textContent = `${w.start} ~ ${w.end} · ${statsMode === 'cumulative' ? '累计' : '周计'} ${fmtNum(w.val)} tok · ${w.reqs} 次`;
         });
         grid.appendChild(dot);
       }
     });
   }
 
-  // Month labels
   const monthsEl = $('#matrix-months');
   const monthLabels = [];
   const now = new Date();
@@ -381,16 +396,17 @@ function renderStatsView() {
   }
   monthsEl.innerHTML = monthLabels.map((m) => `<span>${m}</span>`).join('');
 
-  // Model distribution
-  const maxModelTok = Math.max(1, ...snap.models.map((m) => m.tokens));
-  $('#model-dist-list').innerHTML = snap.models
+  const llmModels = snap.models.filter((m) => m.category === 'llm');
+  const maxModelTok = Math.max(1, ...llmModels.map((m) => m.tokens));
+  $('#model-dist-list').innerHTML = llmModels
     .map((m) => {
       const pct = ((m.tokens / maxModelTok) * 100).toFixed(1);
+      const tps = typeof m.measuredTps === 'number' ? `${m.measuredTps.toFixed(1)}` : `~${m.estTps}`;
       return `
         <div class="dist-item">
           <div class="dist-top">
             <span class="dist-name">${m.name}</span>
-            <span class="dist-nums mono">${m.avgTps.toFixed(1)} tok/s · KV ${(m.cacheHit * 100).toFixed(0)}% · ${fmtNum(m.tokens)}</span>
+            <span class="dist-nums mono">${tps} tok/s · KV ${(m.cacheHit * 100).toFixed(0)}% · ${fmtNum(m.tokens)}</span>
           </div>
           <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${pct}%"></div></div>
         </div>
@@ -398,7 +414,6 @@ function renderStatsView() {
     })
     .join('');
 
-  // Key distribution
   const maxKeyTok = Math.max(1, ...snap.keys.map((k) => k.tokens));
   $('#key-dist-list').innerHTML = snap.keys
     .map((k) => {
@@ -414,15 +429,6 @@ function renderStatsView() {
       `;
     })
     .join('');
-}
-
-function renderMultimodal(type) {
-  const meta = MULTIMODAL_META[type];
-  $('#mm-title').textContent = meta.title;
-  $('#mm-engine').textContent = meta.engine;
-  $('#mm-route').textContent = meta.route;
-  $('#mm-flow-run').textContent = meta.flowRun;
-  $('#mm-candidates').innerHTML = meta.candidates.map((c) => `<span class="pill-static">${c}</span>`).join('');
 }
 
 function renderEnvView() {
@@ -454,23 +460,96 @@ function renderEnvView() {
     .join('');
 }
 
+function openAddModal(category) {
+  modalCategory = category;
+  const mirror = snap.mirrors.find((m) => m.id === snap.activeMirror);
+  $('#modal-title').textContent = `添加${CATEGORY_META[category].title}模型`;
+  $('#modal-mirror-badge').textContent = mirror ? mirror.name : 'ModelScope';
+  $('#input-custom-repo').value = '';
+  renderCatalog();
+  $('#add-modal').classList.remove('hidden');
+}
+
+function closeAddModal() {
+  $('#add-modal').classList.add('hidden');
+}
+
+function renderCatalog() {
+  const items = MODEL_CATALOG[modalCategory] || [];
+  const list = $('#catalog-list');
+  list.innerHTML = '';
+
+  items.forEach((item) => {
+    const installed = snap.models.some((m) => m.id === item.id);
+    const pct = downloadingIds.get(item.id);
+    const metric = item.estTps ? `~${item.estTps} tok/s` : item.estMetric || '';
+
+    const row = document.createElement('div');
+    row.className = 'catalog-item';
+    row.innerHTML = `
+      <div class="catalog-info">
+        <div class="catalog-name">${item.name}</div>
+        <div class="catalog-meta mono">约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
+      </div>
+      ${
+        pct !== undefined
+          ? `<div class="dl-progress-wrap"><div class="dl-bar"><div class="dl-bar-fill" style="width:${pct}%"></div></div><span class="mono muted-text">${pct}%</span></div>`
+          : installed
+          ? `<span class="badge">已下载</span>`
+          : `<button class="btn-primary btn-xs" data-download-id="${item.id}">下载</button>`
+      }
+    `;
+    list.appendChild(row);
+  });
+}
+
 function renderAll() {
   renderTopbar();
   renderLLMView();
+  if (currentView === 'audio' || currentView === 'image' || currentView === 'video') {
+    renderMultimodalView(currentView);
+  }
   renderKeysView();
   renderStatsView();
   renderEnvView();
+  if (!$('#add-modal').classList.contains('hidden')) {
+    renderCatalog();
+  }
+}
+
+async function handleModelAction(action, id) {
+  if (busyModelId) return;
+  busyModelId = id;
+  renderAll();
+  try {
+    if (action === 'start') {
+      const { swapped, snapshot } = await api.startModel(id);
+      snap = snapshot;
+      const m = snap.models.find((x) => x.id === id);
+      if (swapped.length) {
+        showToast(`${m.name} 已启动（已自动卸载 ${swapped.join('、')}）`);
+      } else {
+        showToast(`${m.name} 已启动`);
+      }
+    } else {
+      snap = await api.stopModel(id);
+      showToast('已停止并释放显存');
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    busyModelId = null;
+    renderAll();
+  }
 }
 
 async function handleBenchmark() {
-  if (!snap.activeModelId || isBenchRunning) return;
+  if (!getRunningModels('llm').length || isBenchRunning) return;
   isBenchRunning = true;
-  renderTopbar();
   renderLLMView();
   $('#bench-gen').textContent = '…';
   try {
     const { result, snapshot } = await api.runBenchmark((cur) => {
-      $('#top-speed-val').textContent = cur.toFixed(1);
       $('#bench-gen').textContent = cur.toFixed(1);
     });
     snap = snapshot;
@@ -484,47 +563,54 @@ async function handleBenchmark() {
 }
 
 function bindEvents() {
-  // Navigation
   $$('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
-  // Theme toggle
   $('#btn-theme').addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme');
     setTheme(cur === 'dark' ? 'light' : 'dark');
   });
 
-  // Reset mock
   $('#btn-reset-mock').addEventListener('click', async () => {
     snap = await api.reset();
-    revealedKeys.clear();
     confirmingDeleteKeys.clear();
+    downloadingIds.clear();
     renderAll();
     showToast('已重置模拟数据');
   });
 
-  // Copy gateway chip
   $('#chip-copy-base').addEventListener('click', () => {
     copyText(snap.gateway.baseUrl, null, '已复制 Base URL');
   });
 
-  // Stop from topbar
+  // Top stop all
   $('#btn-top-stop').addEventListener('click', async () => {
     busyModelId = '__stopping__';
     renderAll();
     snap = await api.stopModel();
     busyModelId = null;
     renderAll();
-    showToast('模型已停止 · 显存已释放');
+    showToast('已全部停止 · 显存已释放');
   });
+
+  // Smart modality toggles (topbar + multimodal view synced)
+  const onToggleSmart = async () => {
+    const next = !snap.smartModality;
+    snap = await api.toggleSmartModality(next);
+    renderAll();
+    showToast(next ? '智能模态已开启' : '智能模态已关闭');
+  };
+  $('#toggle-smart-modality').addEventListener('click', onToggleSmart);
+  $('#toggle-mm-smart').addEventListener('click', onToggleSmart);
 
   // Context switch
   $$('#ctx-segmented .seg-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const ctx = Number(btn.dataset.ctx);
-      if (ctx === snap.activeConfig.ctxSize || busyModelId) return;
-      busyModelId = snap.activeModelId;
+      const activeLlm = getRunningModels('llm')[0];
+      if (!activeLlm || ctx === snap.activeConfig.ctxSize || busyModelId) return;
+      busyModelId = activeLlm.id;
       renderAll();
       snap = await api.updateContext(ctx);
       busyModelId = null;
@@ -538,44 +624,78 @@ function bindEvents() {
     const next = !snap.activeConfig.thinking;
     snap = await api.toggleThinking(next);
     renderAll();
-    showToast(next ? '思考模式已开启 · 即时生效' : '思考模式已关闭 · 即时生效');
+    showToast(next ? '思考模式已开启' : '思考模式已关闭');
   });
 
-  // Benchmarks
-  $('#btn-top-bench').addEventListener('click', handleBenchmark);
+  // Benchmark
   $('#btn-run-bench').addEventListener('click', handleBenchmark);
 
-  // Model list start / stop
-  $('#model-list').addEventListener('click', async (e) => {
+  // Model cards start/stop (both LLM & multimodal)
+  $('#model-list').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-action]');
-    if (!btn || busyModelId) return;
-    const { action, id } = btn.dataset;
-    busyModelId = id;
-    renderAll();
-    if (action === 'start') {
-      snap = await api.startModel(id);
-      const m = snap.models.find((x) => x.id === id);
-      showToast(`${m.name} 已启动`);
-    } else {
-      snap = await api.stopModel();
-      showToast('模型已停止 · 显存已释放');
-    }
-    busyModelId = null;
-    renderAll();
+    if (btn) handleModelAction(btn.dataset.action, btn.dataset.id);
+  });
+  $('#mm-model-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (btn) handleModelAction(btn.dataset.action, btn.dataset.id);
   });
 
-  // Endpoint copy buttons
+  // Open add modal (+)
+  $$('[data-open-add]').forEach((btn) => {
+    btn.addEventListener('click', () => openAddModal(btn.dataset.openAdd));
+  });
+  $('#btn-mm-add').addEventListener('click', () => {
+    openAddModal($('#btn-mm-add').dataset.openAdd || 'audio');
+  });
+  $('#btn-close-modal').addEventListener('click', closeAddModal);
+  $('#add-modal').addEventListener('click', (e) => {
+    if (e.target.id === 'add-modal') closeAddModal();
+  });
+
+  // Catalog download
+  $('#catalog-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-download-id]');
+    if (!btn) return;
+    const item = (MODEL_CATALOG[modalCategory] || []).find((x) => x.id === btn.dataset.downloadId);
+    if (!item || downloadingIds.has(item.id)) return;
+    downloadingIds.set(item.id, 5);
+    renderCatalog();
+    snap = await api.downloadModel(modalCategory, item, (pct) => {
+      downloadingIds.set(item.id, pct);
+      renderCatalog();
+    });
+    downloadingIds.delete(item.id);
+    renderAll();
+    showToast(`${item.name} 下载完成`);
+  });
+
+  // Custom repo download
+  $('#btn-download-custom').addEventListener('click', async () => {
+    const raw = $('#input-custom-repo').value.trim();
+    if (!raw) return;
+    const name = raw.split('/').pop().replace(/-GGUF$/i, '');
+    const customItem = {
+      id: 'custom-' + Date.now(),
+      name,
+      vramGb: modalCategory === 'llm' ? 5.5 : 4.5,
+      estTps: modalCategory === 'llm' ? 70 : null,
+      estMetric: modalCategory === 'llm' ? null : '预估',
+      defaultCtx: 16384
+    };
+    $('#input-custom-repo').value = '';
+    showToast(`开始下载 ${name}…`);
+    snap = await api.downloadModel(modalCategory, customItem);
+    renderAll();
+    closeAddModal();
+    showToast(`${name} 已添加`);
+  });
+
+  // Endpoint copy
   $$('.endpoint-card .copy-btn').forEach((btn) => {
     btn.addEventListener('click', () => copyText(btn.dataset.copy, btn));
   });
 
-  // Gateway toggles
-  $('#toggle-require-auth').addEventListener('click', async () => {
-    snap = await api.updateGatewaySettings({ requireAuth: !snap.gateway.requireAuth });
-    renderKeysView();
-    showToast(snap.gateway.requireAuth ? '已开启 Key 鉴权' : '已切换为本机免 Key 调试');
-  });
-
+  // LAN toggle
   $('#toggle-lan').addEventListener('click', async () => {
     snap = await api.updateGatewaySettings({ allowLan: !snap.gateway.allowLan });
     renderKeysView();
@@ -592,20 +712,18 @@ function bindEvents() {
     $('#new-key-drawer').classList.add('hidden');
   });
 
-  $$('#new-key-scopes .scope-chip').forEach((chip) => {
-    chip.addEventListener('click', () => chip.classList.toggle('active'));
-  });
-
-  $('#btn-confirm-new-key').addEventListener('click', async () => {
+  const confirmNewKey = async () => {
     const name = $('#input-key-name').value;
-    const scopes = $$('#new-key-scopes .scope-chip.active').map((c) => c.dataset.scope);
-    const res = await api.createKey(name, scopes);
+    const res = await api.createKey(name);
     snap = res.snapshot;
-    revealedKeys.add(res.key.id);
     $('#input-key-name').value = '';
     $('#new-key-drawer').classList.add('hidden');
     renderAll();
     await copyText(res.key.secret, null, `已生成并复制 ${res.key.name}`);
+  };
+  $('#btn-confirm-new-key').addEventListener('click', confirmNewKey);
+  $('#input-key-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') confirmNewKey();
   });
 
   // Key row actions
@@ -616,15 +734,8 @@ function bindEvents() {
     const keyObj = snap.keys.find((k) => k.id === id);
     if (!keyObj) return;
 
-    if (keyAction === 'reveal') {
-      if (revealedKeys.has(id)) revealedKeys.delete(id);
-      else revealedKeys.add(id);
-      renderKeysView();
-    } else if (keyAction === 'copy') {
+    if (keyAction === 'copy') {
       copyText(keyObj.secret, el, '已复制 API Key');
-    } else if (keyAction === 'copy-env') {
-      const envBlock = `OPENAI_BASE_URL=${snap.gateway.baseUrl}\nOPENAI_API_KEY=${keyObj.secret}\nOPENAI_MODEL=${snap.gateway.modelAlias}`;
-      copyText(envBlock, el, '已复制 .env 配置');
     } else if (keyAction === 'toggle') {
       snap = await api.toggleKey(id);
       renderAll();

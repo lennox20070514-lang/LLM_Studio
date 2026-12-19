@@ -31,35 +31,35 @@
         <button class="nav-item active" data-view="llm">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
           <span>语言推理</span>
-          <span class="nav-dot" id="nav-llm-dot"></span>
+          <span class="nav-dot" id="nav-dot-llm"></span>
         </button>
         <button class="nav-item" data-view="keys">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <span>API 与 Key</span>
+          <span>API Keys</span>
         </button>
         <button class="nav-item" data-view="stats">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
-          <span>用量与速度</span>
+          <span>用量统计</span>
         </button>
       </nav>
 
-      <div class="nav-divider"><span>多模态工作站</span></div>
+      <div class="nav-divider"><span>多模态</span></div>
 
       <nav class="nav-group" aria-label="多模态引擎">
-        <button class="nav-item muted" data-view="audio">
+        <button class="nav-item" data-view="audio">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
           <span>语音</span>
-          <span class="tag-soon">待接入</span>
+          <span class="nav-dot" id="nav-dot-audio"></span>
         </button>
-        <button class="nav-item muted" data-view="image">
+        <button class="nav-item" data-view="image">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           <span>图像</span>
-          <span class="tag-soon">待接入</span>
+          <span class="nav-dot" id="nav-dot-image"></span>
         </button>
-        <button class="nav-item muted" data-view="video">
+        <button class="nav-item" data-view="video">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
           <span>视频</span>
-          <span class="tag-soon">待接入</span>
+          <span class="nav-dot" id="nav-dot-video"></span>
         </button>
       </nav>
 
@@ -92,20 +92,21 @@
             <span class="live-model" id="top-model-name">待机</span>
             <span class="live-meta mono" id="top-model-meta"></span>
           </div>
-          <button class="btn-subtle btn-xs hidden" id="btn-top-stop">停止</button>
+          <button class="btn-subtle btn-xs hidden" id="btn-top-stop">全部停止</button>
         </div>
 
         <div class="topbar-right">
+          <label class="topbar-smart" title="显存足够时并行共跑；显存不足时允许自动腾换显存">
+            <span>智能模态</span>
+            <button class="switch on" id="toggle-smart-modality" role="switch" aria-checked="true">
+              <span class="switch-thumb"></span>
+            </button>
+          </label>
+
           <div class="meter-pill" title="GPU 显存占用">
             <span class="meter-label">VRAM</span>
             <div class="meter-track"><div class="meter-fill" id="top-vram-bar"></div></div>
             <span class="meter-val mono" id="top-vram-val">0.8 / 12.0 GB</span>
-          </div>
-
-          <div class="speed-pill" id="top-speed-pill">
-            <span class="speed-val mono" id="top-speed-val">--</span>
-            <span class="speed-unit">tok/s</span>
-            <button class="btn-mini-bench" id="btn-top-bench">测速</button>
           </div>
         </div>
       </header>
@@ -123,6 +124,9 @@
                 <span class="mono accent-text">local</span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </div>
+              <button class="btn-add-circle" data-open-add="llm" title="添加 / 下载模型" aria-label="添加模型">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
             </div>
           </div>
 
@@ -146,16 +150,6 @@
                 </button>
                 <span class="state-chip" id="thinking-state-chip">关</span>
               </div>
-
-              <div class="control-group">
-                <span class="control-label">KV 量化</span>
-                <span class="pill-static mono">Q8_0 · FA</span>
-              </div>
-
-              <div class="control-group">
-                <span class="control-label">Tool Call</span>
-                <span class="pill-static mono">Jinja</span>
-              </div>
             </div>
 
             <!-- Live Speed Readout Bar -->
@@ -168,7 +162,7 @@
                 </div>
                 <div class="bench-sep"></div>
                 <div class="bench-item">
-                  <span class="bench-label">提示词预填充</span>
+                  <span class="bench-label">预填充</span>
                   <span class="bench-num mono" id="bench-prefill">--</span>
                   <span class="bench-unit">tok/s</span>
                 </div>
@@ -187,18 +181,13 @@
           </div>
 
           <!-- Local Models Grid -->
-          <div class="section-bar">
-            <h2 class="section-title">本地模型</h2>
-            <span class="section-meta mono" id="llm-count-meta">2 个已就绪 · 单活互斥</span>
-          </div>
-
           <div class="model-list" id="model-list"></div>
         </section>
 
-        <!-- VIEW 2: API & KEYS -->
+        <!-- VIEW 2: API KEYS -->
         <section class="view" id="view-keys">
           <div class="page-head">
-            <h1 class="serif-title">API 与 Key</h1>
+            <h1 class="serif-title">API Keys</h1>
             <button class="btn-primary" id="btn-open-new-key">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               <span>新建 Key</span>
@@ -226,16 +215,11 @@
                 <span class="ep-label">当前路由</span>
                 <div class="ep-val-row">
                   <span class="route-pill" id="ep-active-target">Qwen3.5-9B</span>
-                  <span class="pill-static">单活宽容</span>
                 </div>
               </div>
             </div>
 
             <div class="endpoint-switches">
-              <label class="inline-toggle">
-                <span>强制 Key 鉴权</span>
-                <button class="switch on" id="toggle-require-auth" role="switch" aria-checked="true"><span class="switch-thumb"></span></button>
-              </label>
               <label class="inline-toggle">
                 <span>允许局域网访问</span>
                 <button class="switch" id="toggle-lan" role="switch" aria-checked="false"><span class="switch-thumb"></span></button>
@@ -246,28 +230,22 @@
           <!-- Inline New Key Drawer -->
           <div class="card new-key-drawer hidden" id="new-key-drawer">
             <div class="new-key-row">
-              <input type="text" id="input-key-name" class="text-input" placeholder="名称（如：本地 Harness、CLI 脚本）" maxlength="32" />
-              <div class="scope-chips" id="new-key-scopes">
-                <button class="scope-chip active" data-scope="llm">语言</button>
-                <button class="scope-chip" data-scope="audio">语音</button>
-                <button class="scope-chip" data-scope="image">图像</button>
-                <button class="scope-chip" data-scope="video">视频</button>
-              </div>
+              <input type="text" id="input-key-name" class="text-input" placeholder="名称（如：本地 Harness、终端）" maxlength="32" />
               <button class="btn-primary" id="btn-confirm-new-key">生成</button>
               <button class="btn-ghost" id="btn-cancel-new-key">取消</button>
             </div>
           </div>
 
-          <!-- Keys Table -->
+          <!-- Keys List -->
           <div class="card key-list-card">
             <div class="key-list" id="key-list"></div>
           </div>
         </section>
 
-        <!-- VIEW 3: STATS & SPEED (Inspired by agy_token_shower) -->
+        <!-- VIEW 3: USAGE STATS -->
         <section class="view" id="view-stats">
           <div class="page-head">
-            <h1 class="serif-title">用量与速度</h1>
+            <h1 class="serif-title">用量统计</h1>
             <div class="head-actions">
               <div class="segmented" id="stats-mode-seg">
                 <button class="seg-btn active" data-mode="daily">每天</button>
@@ -299,7 +277,7 @@
           <div class="split-grid">
             <div class="card breakdown-card">
               <div class="card-title-row">
-                <h2 class="section-title">模型分布与速度</h2>
+                <h2 class="section-title">模型分布</h2>
                 <span class="mono muted-text">tok/s · KV 命中</span>
               </div>
               <div class="dist-list" id="model-dist-list"></div>
@@ -307,7 +285,7 @@
 
             <div class="card breakdown-card">
               <div class="card-title-row">
-                <h2 class="section-title">Key 消耗分布</h2>
+                <h2 class="section-title">Key 消耗</h2>
                 <span class="mono muted-text">调用 · Token</span>
               </div>
               <div class="dist-list" id="key-dist-list"></div>
@@ -315,32 +293,32 @@
           </div>
         </section>
 
-        <!-- VIEW 4: MULTIMODAL PLACEHOLDERS (Audio / Image / Video) -->
+        <!-- VIEW 4: MULTIMODAL (Audio / Image / Video) -->
         <section class="view" id="view-multimodal">
           <div class="page-head">
-            <h1 class="serif-title" id="mm-title">多模态</h1>
-            <span class="pill-static">时间换空间调度</span>
+            <h1 class="serif-title" id="mm-title">语音</h1>
+            <div class="head-actions">
+              <span class="mono muted-text" id="mm-route"></span>
+              <button class="btn-add-circle" id="btn-mm-add" title="添加 / 下载模型" aria-label="添加模型">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+            </div>
           </div>
 
-          <div class="card mm-card">
-            <div class="mm-head">
-              <div>
-                <div class="mm-engine" id="mm-engine"></div>
-                <div class="mm-route mono" id="mm-route"></div>
-              </div>
-              <span class="tag-soon-lg">Phase 2 槽位</span>
+          <div class="card mm-bar-card">
+            <div class="mm-bar-left">
+              <span class="control-label">显存调度</span>
+              <span class="pill-static" id="mm-sched-status">并行优先 · 不足时自动腾换</span>
             </div>
-            <div class="mm-flow">
-              <span class="flow-node">卸载当前 LLM</span>
-              <span class="flow-arrow">→</span>
-              <span class="flow-node active" id="mm-flow-run">拉起推理引擎</span>
-              <span class="flow-arrow">→</span>
-              <span class="flow-node">返回 API 结果</span>
-              <span class="flow-arrow">→</span>
-              <span class="flow-node">按需恢复 LLM</span>
-            </div>
-            <div class="mm-candidates" id="mm-candidates"></div>
+            <label class="inline-toggle">
+              <span>智能模态</span>
+              <button class="switch on" id="toggle-mm-smart" role="switch" aria-checked="true">
+                <span class="switch-thumb"></span>
+              </button>
+            </label>
           </div>
+
+          <div class="model-list" id="mm-model-list"></div>
         </section>
 
         <!-- VIEW 5: ENV & MIRRORS -->
@@ -363,6 +341,28 @@
           </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <!-- Minimal Add / Download Model Modal -->
+  <div class="modal-backdrop hidden" id="add-modal">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <h2 class="serif-title modal-title" id="modal-title">添加模型</h2>
+          <span class="badge mono" id="modal-mirror-badge">ModelScope</span>
+        </div>
+        <button class="modal-close" id="btn-close-modal" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-custom-row">
+        <input type="text" id="input-custom-repo" class="text-input mono" placeholder="粘贴模型仓库或链接（如 Qwen/Qwen3-8B-GGUF）" />
+        <button class="btn-secondary" id="btn-download-custom">下载</button>
+      </div>
+
+      <div class="catalog-list" id="catalog-list"></div>
     </div>
   </div>
 
