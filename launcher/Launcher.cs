@@ -19,7 +19,7 @@ namespace LLMStationLauncher
             {
                 MessageBox.Show(
                     "未找到 .venv 运行环境，请先在项目目录执行 `uv sync`。",
-                    "LLM Station",
+                    "LLM Studio",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -42,8 +42,8 @@ namespace LLMStationLauncher
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    "启动 LLM Station 失败：\n" + ex.Message,
-                    "LLM Station",
+                    "启动 LLM Studio 失败：\n" + ex.Message,
+                    "LLM Studio",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );

@@ -1,4 +1,4 @@
-"""Curated model catalog, live mirror latency probe, online GGUF search & multi-threaded downloader."""
+"""Curated catalog, live mirror ping, smart VRAM-aware GGUF search & cancelable multi-threaded downloader."""
 
 from __future__ import annotations
 
@@ -12,7 +12,24 @@ from typing import Any
 
 import httpx
 
-USER_AGENT = "LLM-Station/0.1"
+from server.version import APP_VERSION
+
+USER_AGENT = f"LLM-Studio/{APP_VERSION}"
+
+TRUSTED_AUTHORS = {
+    "qwen",
+    "unsloth",
+    "bartowski",
+    "ggml-org",
+    "deepseek-ai",
+    "google",
+    "microsoft",
+    "thudm",
+    "zai-org",
+    "meta-llama",
+    "mistralai",
+    "lmstudio-community",
+}
 
 MIRROR_DEFS = [
     {"id": "modelscope", "name": "ModelScope 魔搭", "url": "https://modelscope.cn"},
@@ -153,10 +170,7 @@ _LATENCY_LOCK = threading.Lock()
 
 def get_mirrors_with_latency() -> list[dict[str, Any]]:
     with _LATENCY_LOCK:
-        return [
-            {**m, "latencyMs": _MIRROR_LATENCY.get(m["id"])}
-            for m in MIRROR_DEFS
-        ]
+        return [{**m, "latencyMs": _MIRROR_LATENCY.get(m["id"])} for m in MIRROR_DEFS]
 
 
 def _ping_one(m: dict[str, str]) -> tuple[str, int]:
@@ -193,7 +207,6 @@ def build_download_url(mirror_id: str, repo: str, filename: str) -> str:
 
 
 def _pick_best_gguf(files: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Pick optimal single-file Q4 GGUF (skip mmproj and split shards like 00001-of-00002)."""
     candidates = []
     for f in files:
         name = f.get("Name") or f.get("path") or ""
@@ -224,7 +237,6 @@ def _est_tps_from_gb(size_gb: float) -> int:
 
 
 def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
-    """Resolve the best single-file GGUF inside a repo via active mirror (with fallback)."""
     order = (
         ["modelscope", "hf-mirror", "huggingface"]
         if mirror_id == "modelscope"
@@ -251,12 +263,14 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
                 pick = _pick_best_gguf(files)
                 if pick:
                     size_gb = round(pick["size"] / (1024**3), 2) if pick["size"] else 5.0
+                    author = repo.split("/")[0] if "/" in repo else ""
                     short_name = repo.split("/")[-1]
                     short_name = re.sub(r"[-_]?GGUF$", "", short_name, flags=re.IGNORECASE)
                     mid = re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower()
                     return {
                         "id": mid,
                         "name": short_name,
+                        "author": author,
                         "repo": repo,
                         "file": pick["name"],
                         "sizeGb": size_gb,
@@ -269,7 +283,42 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
     return None
 
 
-def search_gguf_models(query: str, mirror_id: str = "modelscope") -> list[dict[str, Any]]:
+def _score_search_item(item: dict[str, Any], query_low: str, vram_gb: float) -> float:
+    score = 0.0
+    repo = item.get("repo") or ""
+    author = (item.get("author") or (repo.split("/")[0] if "/" in repo else "")).lower()
+    name_low = (item.get("name") or "").lower()
+    est_vram = float(item.get("vramGb") or 10.0)
+
+    # 1. Trusted official & reputable quantization publishers
+    if author in TRUSTED_AUTHORS:
+        score += 110.0
+    if item.get("curated"):
+        score += 40.0
+
+    # 2. Fits local GPU VRAM cleanly
+    if est_vram <= max(4.0, vram_gb - 0.5):
+        score += 75.0
+    elif est_vram <= vram_gb * 1.45:
+        score += 15.0
+    else:
+        score -= 45.0
+
+    # 3. Penalize bloated / noisy community fine-tune names
+    if len(name_low) > 34:
+        score -= 30.0
+    if any(bad in name_low for bad in ("heretic", "uncensored", "abliterated", "franken")):
+        score -= 40.0
+
+    # 4. Query relevance
+    if query_low in name_low:
+        score += 25.0
+    return score
+
+
+def search_gguf_models(
+    query: str, mirror_id: str = "modelscope", vram_total_gb: float = 12.0
+) -> list[dict[str, Any]]:
     q = (query or "").strip()
     if not q:
         return list(MODEL_CATALOG["llm"])
@@ -284,22 +333,24 @@ def search_gguf_models(query: str, mirror_id: str = "modelscope") -> list[dict[s
         res = _inspect_repo_gguf(clean_repo, mirror_id)
         return [res] if res else []
 
-    # 1. Start with matching curated catalog items
     low_q = q.lower()
-    results: list[dict[str, Any]] = [
-        dict(item)
-        for item in MODEL_CATALOG["llm"]
-        if low_q in item["name"].lower() or low_q in item["repo"].lower() or low_q in item["id"].lower()
-    ]
-    seen_repos = {item["repo"].lower() for item in results}
+    results: list[dict[str, Any]] = []
+    seen_repos: set[str] = set()
 
-    # 2. Live online search for GGUF repos (HF-Mirror / HuggingFace API)
+    for item in MODEL_CATALOG["llm"]:
+        if low_q in item["name"].lower() or low_q in item["repo"].lower() or low_q in item["id"].lower():
+            copy = dict(item)
+            copy["author"] = item["repo"].split("/")[0]
+            copy["curated"] = True
+            results.append(copy)
+            seen_repos.add(item["repo"].lower())
+
     api_bases = (
         ["https://huggingface.co", "https://hf-mirror.com"]
         if mirror_id == "huggingface"
         else ["https://hf-mirror.com", "https://huggingface.co"]
     )
-    candidate_repos: list[str] = []
+    raw_candidates: list[tuple[int, str]] = []
     with httpx.Client(timeout=8.0, follow_redirects=True) as client:
         for base in api_bases:
             try:
@@ -310,27 +361,35 @@ def search_gguf_models(query: str, mirror_id: str = "modelscope") -> list[dict[s
                         "filter": "gguf",
                         "sort": "downloads",
                         "direction": "-1",
-                        "limit": "8",
+                        "limit": "20",
                     },
                 )
                 if r.status_code == 200 and isinstance(r.json(), list):
                     for row in r.json():
                         rid = row.get("id") or ""
-                        if rid and rid.lower() not in seen_repos:
-                            candidate_repos.append(rid)
-                            seen_repos.add(rid.lower())
+                        if not rid or rid.lower() in seen_repos:
+                            continue
+                        author = rid.split("/")[0].lower() if "/" in rid else ""
+                        prio = 0 if author in TRUSTED_AUTHORS else 1
+                        raw_candidates.append((prio, rid))
+                        seen_repos.add(rid.lower())
                     break
             except Exception:
                 continue
 
-    if candidate_repos:
+    # Prioritize inspecting trusted authors first before random fine-tunes
+    raw_candidates.sort(key=lambda x: x[0])
+    to_inspect = [rid for _, rid in raw_candidates[:8]]
+
+    if to_inspect:
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            futs = [pool.submit(_inspect_repo_gguf, rid, mirror_id) for rid in candidate_repos[:6]]
+            futs = [pool.submit(_inspect_repo_gguf, rid, mirror_id) for rid in to_inspect]
             for fut in futs:
                 item = fut.result()
                 if item:
                     results.append(item)
 
+    results.sort(key=lambda it: _score_search_item(it, low_q, vram_total_gb), reverse=True)
     return results[:12]
 
 
@@ -338,27 +397,57 @@ class DownloadManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._tasks: dict[str, dict[str, Any]] = {}
+        self._cancels: dict[str, threading.Event] = {}
 
     def get_active(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             return {k: dict(v) for k, v in self._tasks.items()}
 
+    def cancel(self, task_id: str) -> bool:
+        with self._lock:
+            evt = self._cancels.get(task_id)
+            task = self._tasks.get(task_id)
+            if evt and task and task["status"] == "downloading":
+                evt.set()
+                task.update({"status": "cancelled", "stage": "已取消", "speedMb": 0.0})
+                return True
+        return False
+
+    def clear_finished(self) -> None:
+        with self._lock:
+            keep = {k: v for k, v in self._tasks.items() if v["status"] == "downloading"}
+            self._tasks = keep
+            self._cancels = {k: v for k, v in self._cancels.items() if k in keep}
+
     def start_gguf_download(
-        self, model_id: str, mirror_id: str, repo: str, filename: str, dest_dir: Path
+        self,
+        model_id: str,
+        name: str,
+        mirror_id: str,
+        repo: str,
+        filename: str,
+        dest_dir: Path,
     ) -> dict[str, Any]:
         with self._lock:
             if model_id in self._tasks and self._tasks[model_id]["status"] == "downloading":
                 return dict(self._tasks[model_id])
+            cancel_evt = threading.Event()
+            self._cancels[model_id] = cancel_evt
             task = {
                 "id": model_id,
+                "name": name or model_id,
+                "kind": "model",
                 "status": "downloading",
                 "pct": 0,
                 "speedMb": 0.0,
+                "downloadedMb": 0.0,
+                "totalMb": 0.0,
+                "stage": "连接镜像源…",
                 "error": None,
+                "startedAt": int(time.time()),
             }
             self._tasks[model_id] = task
 
-        # Build mirror fallback URL list so downloads succeed even if one mirror lacks the repo
         order = (
             ["modelscope", "hf-mirror", "huggingface"]
             if mirror_id == "modelscope"
@@ -369,12 +458,20 @@ class DownloadManager:
         urls = [build_download_url(m, repo, filename) for m in order]
         dest = dest_dir / "gguf" / filename
         t = threading.Thread(
-            target=self._run_download, args=(model_id, urls, dest), daemon=True
+            target=self._run_download, args=(model_id, urls, dest, cancel_evt), daemon=True
         )
         t.start()
         return dict(task)
 
-    def _run_download(self, model_id: str, urls: list[str], dest: Path) -> None:
+    def _cleanup_partials(self, dest: Path) -> None:
+        for p in dest.parent.glob(f"{dest.name}.part*"):
+            p.unlink(missing_ok=True)
+        Path(f"{dest}.downloading").unlink(missing_ok=True)
+        Path(f"{dest}.merging").unlink(missing_ok=True)
+
+    def _run_download(
+        self, model_id: str, urls: list[str], dest: Path, cancel_evt: threading.Event
+    ) -> None:
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             url = None
@@ -383,6 +480,8 @@ class DownloadManager:
             last_err = None
 
             for cand_url in urls:
+                if cancel_evt.is_set():
+                    raise InterruptedError("cancelled")
                 try:
                     req = urllib.request.Request(
                         cand_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
@@ -404,9 +503,16 @@ class DownloadManager:
             if not url:
                 raise RuntimeError(f"所有镜像源均无法访问该文件: {last_err}")
 
+            total_mb = round(total / (1024**2), 1) if total else 0.0
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update({"totalMb": total_mb, "stage": "下载中…"})
+
             if dest.exists() and total > 0 and dest.stat().st_size == total:
                 with self._lock:
-                    self._tasks[model_id].update({"status": "done", "pct": 100})
+                    self._tasks[model_id].update(
+                        {"status": "done", "pct": 100, "downloadedMb": total_mb, "stage": "已完成"}
+                    )
                 return
 
             threads = 8 if supports_ranges and total > 16 * 1024 * 1024 else 1
@@ -419,6 +525,8 @@ class DownloadManager:
                 r = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
                 with urllib.request.urlopen(r, timeout=60) as resp, open(tmp, "wb") as f:
                     while True:
+                        if cancel_evt.is_set():
+                            raise InterruptedError("cancelled")
                         buf = resp.read(256 * 1024)
                         if not buf:
                             break
@@ -427,7 +535,13 @@ class DownloadManager:
                         pct = int(done_bytes[0] * 100 / total) if total else 0
                         speed = done_bytes[0] / max(time.time() - t0, 0.1) / (1024**2)
                         with self._lock:
-                            self._tasks[model_id].update({"pct": pct, "speedMb": round(speed, 2)})
+                            self._tasks[model_id].update(
+                                {
+                                    "pct": pct,
+                                    "speedMb": round(speed, 2),
+                                    "downloadedMb": round(done_bytes[0] / (1024**2), 1),
+                                }
+                            )
                 tmp.replace(dest)
             else:
                 chunk_size = total // threads
@@ -451,6 +565,8 @@ class DownloadManager:
                         with byte_lock:
                             done_bytes[0] += existing
                     for attempt in range(6):
+                        if cancel_evt.is_set():
+                            raise InterruptedError("cancelled")
                         try:
                             r = urllib.request.Request(
                                 url,
@@ -463,6 +579,8 @@ class DownloadManager:
                                 part, "ab" if existing else "wb"
                             ) as f:
                                 while True:
+                                    if cancel_evt.is_set():
+                                        raise InterruptedError("cancelled")
                                     buf = resp.read(256 * 1024)
                                     if not buf:
                                         break
@@ -474,13 +592,20 @@ class DownloadManager:
                                     pct = min(99, int(cur * 100 / total))
                                     speed = cur / max(time.time() - t0, 0.1) / (1024**2)
                                     with self._lock:
-                                        self._tasks[model_id].update(
-                                            {"pct": pct, "speedMb": round(speed, 2)}
-                                        )
+                                        if model_id in self._tasks:
+                                            self._tasks[model_id].update(
+                                                {
+                                                    "pct": pct,
+                                                    "speedMb": round(speed, 2),
+                                                    "downloadedMb": round(cur / (1024**2), 1),
+                                                }
+                                            )
                             if existing == expected:
                                 return
+                        except InterruptedError:
+                            raise
                         except Exception:
-                            if attempt == 5:
+                            if attempt == 5 or cancel_evt.is_set():
                                 raise
                             time.sleep(2 * (attempt + 1))
 
@@ -489,9 +614,18 @@ class DownloadManager:
                     for fut in futs:
                         fut.result()
 
+                if cancel_evt.is_set():
+                    raise InterruptedError("cancelled")
+
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update({"stage": "合并文件中…", "speedMb": 0.0})
+
                 tmp_out = Path(f"{dest}.merging")
                 with open(tmp_out, "wb") as out_f:
                     for s, _ in ranges:
+                        if cancel_evt.is_set():
+                            raise InterruptedError("cancelled")
                         part = Path(f"{dest}.part{s}")
                         with open(part, "rb") as in_f:
                             while True:
@@ -504,7 +638,26 @@ class DownloadManager:
                     Path(f"{dest}.part{s}").unlink(missing_ok=True)
 
             with self._lock:
-                self._tasks[model_id].update({"status": "done", "pct": 100})
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {
+                            "status": "done",
+                            "pct": 100,
+                            "speedMb": 0.0,
+                            "downloadedMb": total_mb,
+                            "stage": "已完成",
+                        }
+                    )
+        except InterruptedError:
+            self._cleanup_partials(dest)
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "cancelled", "speedMb": 0.0, "stage": "已取消"}
+                    )
         except Exception as exc:
             with self._lock:
-                self._tasks[model_id].update({"status": "error", "error": str(exc)})
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "error", "speedMb": 0.0, "stage": "失败", "error": str(exc)}
+                    )

@@ -3,7 +3,7 @@
 > **项目定位**：面向个人本地 Agent Harness 与大众本地部署场景的极简、轻量化本地 AI 管理与 API 工作站（目标体验对标 **PCL 启动器**：内置镜像源、预设自动配置、零环境折腾、拿到就能跑）。  
 > **文档状态**：活文档（持续迭代，后续新增/变更需求均在本文件登记与追踪）  
 > **创建日期**：2026-12-19  
-> **最后更新**：2026-12-23（`v0.8`）  
+> **最后更新**：2026-12-23（`v0.9`）  
 > **研发策略**：**全项目目录自包含统一管理 + 先跑通与 Mock 调 UI，暂不急于打包 `.exe`；后续再向轻量原生分发形态演进**
 
 ---
@@ -24,9 +24,16 @@
   - 启动自动检测 GPU 与 CUDA 驱动版本，智能推荐并一键安装匹配内核（`CUDA 13.5` / `CUDA 12.4` / `Vulkan` / `CPU`）；
   - 内置 GitHub 国内加速镜像（`ghfast.top` / `gh-proxy.com` + 官方源回退）多线程断点下载、自动解压与 `--version` 实测校验；
   - 已安装内核时界面零干扰自动隐藏提示条，也可在「设置 → 硬件与运行环境」随时切换后端或更新重装。
-- **单文件整包分发（✅ v0.8 完整实现）**：
-  - 通过 [build-portable.ps1](file:///c:/Lennox/LLM_local/scripts/build-portable.ps1)（PyInstaller `--onefile --windowed`）构建独立便携 `LLM Station.exe`：免装 Python / `uv` / CUDA Toolkit，无黑框、原生 Win11 无边框圆角窗口 + 独立任务栏图标；
-  - 统一路径层 [paths.py](file:///c:/Lennox/LLM_local/server/paths.py) 确保所有运行时、模型、数据库和日志便携收纳于 exe 同级 `./data/`，发给别人拷贝即可直接双击开用。
+- **PCL 式下载管理与任务取消（✅ v0.9 新增）**：
+  - 顶栏右侧（显存条左侧）内置极简 `↓` 下载管理按钮（有活动任务时实时展示百分比），点击展开统一浮层查看全部模型、`llama.cpp` 内核与应用更新包的下载进度、速度与体积。
+  - 支持**随时取消任意卡死或不需要的下载任务**（立即中断 HTTP 流并清理 `.part*` 碎片），支持一键清空已完成记录。
+- **在线搜索智能排序 & 本地模型删除（✅ v0.9 新增）**：
+  - 在线检索 GGUF 时按「知名量化发布源（`Qwen / unsloth / bartowski / ggml-org` 等）+ 本机显存适配度」智能加权排序，避免冷门超大魔改权重排在前面。
+  - 本地模型卡片右侧补齐极简垃圾箱图标（二次点击确认防误删），可随时安全停服并清理不需要的 `.gguf` 释放磁盘。
+- **GitHub Releases 自动更新与发版（✅ v0.9 新增）**：
+  - 品牌与仓库名正式统一为 **`LLM Studio`**（`LLM Studio.exe`），版本号 `v0.2.0`。
+  - 新增 `.github/workflows/release.yml`：推 `v*` Tag 自动构建单文件 `LLM Studio.exe` + `SHA256SUMS.txt` 并发布 GitHub Release。
+  - 应用启动后台静默检查更新（有新版时左下角 `设置` 亮小圆点），`设置` 底部「关于」栏支持手动检查与一键无损原地升级（`./data/` 100% 保留）；Buy Me a Coffee 赞赏入口预留后续接入。
 - **硬件自检与量化推荐**：
   - 自动探测本机 GPU 型号、显存容量、驱动支持的 CUDA/Vulkan 版本及系统内存。
   - 根据显存自动匹配合适的运行时版本，并在下载模型时对量化版本给出直观适配标记（如适配 / 偏紧 / 溢出）。
@@ -139,6 +146,7 @@
 
 | 日期 | 版本 | 变更内容 |
 | :--- | :--- | :--- |
+| `2026-12-23` | `v0.9` | **正式定名 `LLM Studio` 并升级至 `v0.2.0`**：新增 PCL 式顶栏「下载管理」浮层（实时进度/速度/随时取消卡死任务与清理临时文件）；模型卡片补齐防误删垃圾箱图标；在线搜索改用显存适配 + 可信量化源智能排序；接入 GitHub Releases 自动更新检测与无损原地覆盖升级 + GitHub Actions 自动发版流（Buy Me a Coffee 入口延后至最终发布前补充）。 |
 | `2026-12-23` | `v0.8` | **独立便携单文件整包（PyInstaller `--onefile`）+ `llama.cpp` 自动下载安装器**：新增冻结路径管理 [paths.py](file:///c:/Lennox/LLM_local/server/paths.py) 与硬件感知 `llama.cpp` 多镜像一键安装器 [runtime_installer.py](file:///c:/Lennox/LLM_local/server/runtime_installer.py)（支持 CUDA 13.5 / CUDA 12.4 / Vulkan / CPU 自动推荐、实时进度条、自动解压校验）；打包独立整包 `dist/LLM Station.exe`，发给他人免装环境双击即用。 |
 | `2026-12-19` | `v0.7` | **初版可用桌面应用交付（v0.1）**：上下文改版为默认收起的 12 档细粒度胶囊滑条（支持 `1K–256K` 自定义）并启用 `-np 1` 适配 Claude Code 长系统提示词；Key 页极简化为前置复制图标 + 铅笔改名 + 垃圾箱删除；镜像源改用真实 HTTP 延迟测速；扩充至 12 款核验 GGUF 精选目录并接入实时在线搜索与镜像自动回退；打包原生无黑框桌面入口 `LLM Station.exe`（Edge WebView2 窗口）。 |
 | `2026-12-19` | `v0.6` | Key 改名入口改为名称右侧极简铅笔图标（去掉文字按钮）；网关升级为高泛用多协议兼容层（同时支持 OpenAI Chat、Anthropic Messages/Claude Code、OpenAI Responses/Codex、`/v1/models/{id}`、多种鉴权头与自动路径归一化），确保接入 CC Switch 等任意工具仅填地址+模型名+Key 即可直连。 |

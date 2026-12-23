@@ -243,6 +243,10 @@ html, body {
   opacity: 1;
 }
 
+.nav-dot.update-dot {
+  background: var(--accent);
+}
+
 .sidebar-footer {
   margin-top: auto;
   padding-top: 10px;
@@ -403,6 +407,140 @@ body.native .win-ctrl {
 .meter-val {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+/* PCL-style Download Manager Popover */
+.dl-manager-wrap {
+  position: relative;
+}
+
+.dl-trigger {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.dl-trigger:hover,
+.dl-trigger.open {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dl-trigger.has-active {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.dl-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dl-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 360px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  z-index: 50;
+  overflow: hidden;
+  animation: fadeSlide 0.14s ease;
+}
+
+.dl-popover-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dl-popover-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.dl-task-list {
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.dl-empty {
+  padding: 26px 14px;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+}
+
+.dl-task-row {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dl-task-row:last-child {
+  border-bottom: none;
+}
+
+.dl-task-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dl-task-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl-task-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.dl-cancel-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.dl-cancel-btn:hover {
+  color: var(--red);
+  border-color: var(--red-soft);
+  background: var(--red-soft);
 }
 
 /* Main Content */
@@ -1101,6 +1239,12 @@ button:disabled {
   gap: 12px;
 }
 
+.model-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .model-core-stats {
   display: flex;
   align-items: center;
@@ -1694,6 +1838,46 @@ button:disabled {
 
 .mirror-url {
   font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.about-card {
+  margin-top: 16px;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.about-left, .about-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.about-brand {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.link-btn {
+  text-decoration: none;
+}
+
+.catalog-name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.catalog-author {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
   color: var(--text-tertiary);
 }
 

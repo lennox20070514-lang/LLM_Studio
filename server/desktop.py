@@ -15,9 +15,7 @@ import uvicorn
 
 from server.app import GATEWAY_PORT, app, db, runtime
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
-
-APP_NAME = "LLM Station"
-APP_ID = "Lennox.LLMStation.Desktop.1"
+from server.version import APP_ID, APP_NAME
 
 
 def _set_app_user_model_id() -> None:

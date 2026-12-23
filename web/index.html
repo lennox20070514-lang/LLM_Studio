@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LLM Station · 本地 AI 工作站</title>
+  <title>LLM Studio · 本地 AI 工作站</title>
   <link rel="icon" type="image/png" href="./icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -23,7 +23,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <span class="brand-name">LLM Station</span>
+          <span class="brand-name">LLM Studio</span>
         </div>
       </div>
 
@@ -47,6 +47,7 @@
         <button class="nav-item" data-view="settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
           <span>设置</span>
+          <span class="nav-dot update-dot" id="nav-dot-update" title="发现新版本"></span>
         </button>
       </div>
     </aside>
@@ -66,6 +67,20 @@
         <div class="topbar-drag pywebview-drag-region" id="topbar-drag"></div>
 
         <div class="topbar-right">
+          <div class="dl-manager-wrap" id="dl-manager-wrap">
+            <button class="dl-trigger" id="btn-dl-manager" title="下载管理" aria-label="下载管理">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span class="dl-badge mono hidden" id="dl-active-badge"></span>
+            </button>
+            <div class="dl-popover hidden" id="dl-popover">
+              <div class="dl-popover-head">
+                <span class="dl-popover-title">下载管理</span>
+                <button class="btn-ghost btn-xs" id="btn-dl-clear">清空已完成</button>
+              </div>
+              <div class="dl-task-list" id="dl-task-list"></div>
+            </div>
+          </div>
+
           <div class="meter-pill" title="GPU 显存占用">
             <span class="meter-label">VRAM</span>
             <div class="meter-track"><div class="meter-fill" id="top-vram-bar"></div></div>
@@ -377,6 +392,20 @@
                 <select class="select-input mono" id="select-env-backend"></select>
                 <span class="mono muted-text" id="env-runtime-state"></span>
               </div>
+            </div>
+          </div>
+
+          <!-- About & GitHub Auto-Update Strip -->
+          <div class="card about-card">
+            <div class="about-left">
+              <span class="about-brand">LLM Studio</span>
+              <span class="badge mono" id="about-version">v0.2.0</span>
+              <span class="about-update-note muted-text" id="about-update-note"></span>
+            </div>
+            <div class="about-actions">
+              <a class="btn-ghost btn-xs link-btn" id="link-github" href="https://github.com/lennox20070514-lang/LLM_Studio" target="_blank" rel="noopener">GitHub</a>
+              <button class="btn-secondary btn-xs" id="btn-check-update">检查更新</button>
+              <button class="btn-primary btn-xs hidden" id="btn-apply-update">立即更新</button>
             </div>
           </div>
         </section>

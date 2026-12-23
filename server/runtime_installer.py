@@ -107,14 +107,28 @@ def _verify_installed_version() -> str | None:
 class RuntimeInstaller:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._cancel_evt = threading.Event()
         self._state: dict[str, Any] = {
-            "status": "idle",  # idle | installing | done | error
+            "status": "idle",  # idle | installing | done | cancelled | error
             "pct": 0,
             "stage": "",
             "speedMb": 0.0,
             "backend": None,
             "error": None,
         }
+
+    def cancel(self) -> bool:
+        with self._lock:
+            if self._state["status"] == "installing":
+                self._cancel_evt.set()
+                self._state.update({"status": "cancelled", "stage": "已取消", "speedMb": 0.0})
+                return True
+        return False
+
+    def clear_finished(self) -> None:
+        with self._lock:
+            if self._state["status"] in ("done", "cancelled", "error"):
+                self._state.update({"status": "idle", "pct": 0, "stage": "", "speedMb": 0.0, "error": None})
 
     def get_status(self, gpu_name: str = "", driver_str: str = "") -> dict[str, Any]:
         rec = detect_recommended_backend(gpu_name, driver_str)
@@ -135,6 +149,7 @@ class RuntimeInstaller:
         with self._lock:
             if self._state["status"] == "installing":
                 return dict(self._state)
+            self._cancel_evt.clear()
             self._state = {
                 "status": "installing",
                 "pct": 1,
@@ -218,6 +233,8 @@ class RuntimeInstaller:
             req = urllib.request.Request(chosen_url, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
                 while True:
+                    if self._cancel_evt.is_set():
+                        raise InterruptedError("cancelled")
                     buf = resp.read(256 * 1024)
                     if not buf:
                         break
@@ -248,6 +265,8 @@ class RuntimeInstaller:
                 with lock:
                     done[0] += existing
             for attempt in range(6):
+                if self._cancel_evt.is_set():
+                    raise InterruptedError("cancelled")
                 try:
                     req = urllib.request.Request(
                         chosen_url,
@@ -260,6 +279,8 @@ class RuntimeInstaller:
                         part, "ab" if existing else "wb"
                     ) as f:
                         while True:
+                            if self._cancel_evt.is_set():
+                                raise InterruptedError("cancelled")
                             buf = resp.read(256 * 1024)
                             if not buf:
                                 break
@@ -271,8 +292,10 @@ class RuntimeInstaller:
                             report(cur)
                     if existing == expected:
                         return
+                except InterruptedError:
+                    raise
                 except Exception:
-                    if attempt == 5:
+                    if attempt == 5 or self._cancel_evt.is_set():
                         raise
                     time.sleep(2 * (attempt + 1))
 
@@ -329,5 +352,9 @@ class RuntimeInstaller:
 
             hardware.reset_static_cache()
             self._update(status="done", pct=100, stage=f"已安装 llama.cpp {ver}", error=None)
+        except InterruptedError:
+            for p in dl_dir.glob("*"):
+                p.unlink(missing_ok=True)
+            self._update(status="cancelled", stage="已取消", speedMb=0.0, error=None)
         except Exception as exc:
-            self._update(status="error", stage="安装失败", error=str(exc))
+            self._update(status="error", stage="安装失败", speedMb=0.0, error=str(exc))

@@ -84,10 +84,35 @@ export const api = {
         category,
         catalogId: item.id,
         modelId: item.id,
+        name: item.name || item.id,
         repo: item.repo || null,
         file: item.file || null
       })
     });
+  },
+
+  deleteModel(modelId) {
+    return request(`/api/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  cancelDownload(taskId) {
+    return request(`/api/downloads/${encodeURIComponent(taskId)}/cancel`, {
+      method: 'POST'
+    });
+  },
+
+  clearDownloads() {
+    return request('/api/downloads/clear', { method: 'POST' });
+  },
+
+  checkUpdate() {
+    return request('/api/update/check', { method: 'POST' });
+  },
+
+  applyUpdate() {
+    return request('/api/update/apply', { method: 'POST' });
   },
 
   searchModels(q, category) {

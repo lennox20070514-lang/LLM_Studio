@@ -35,6 +35,8 @@ from server.hardware import get_gpu_live, get_hardware_snapshot
 from server.paths import GATEWAY_LOG, WEB_DIR
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 from server.runtime_installer import RuntimeInstaller
+from server.updater import AppUpdater
+from server.version import APP_NAME, APP_VERSION, GITHUB_URL
 
 GATEWAY_PORT = 8787
 
@@ -42,6 +44,7 @@ db = StationDB()
 runtime = LlamaRuntime()
 downloads = DownloadManager()
 runtime_installer = RuntimeInstaller()
+updater = AppUpdater()
 
 
 def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "") -> None:
@@ -58,11 +61,12 @@ def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     probe_mirrors_async()
+    updater.check_async()
     yield
     runtime.stop()
 
 
-app = FastAPI(title="LLM Station", lifespan=lifespan)
+app = FastAPI(title=APP_NAME, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -104,12 +108,51 @@ async def normalize_and_log(request: Request, call_next):
     return resp
 
 
+def _collect_unified_downloads(rt_status: dict[str, Any], upd_status: dict[str, Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    # Runtime install task
+    if rt_status.get("status") in ("installing", "done", "cancelled", "error"):
+        st_map = {"installing": "downloading"}
+        items.append(
+            {
+                "id": "__runtime__",
+                "name": f"llama.cpp ({rt_status.get('backend') or 'auto'})",
+                "kind": "runtime",
+                "status": st_map.get(rt_status["status"], rt_status["status"]),
+                "pct": rt_status.get("pct", 0),
+                "speedMb": rt_status.get("speedMb", 0.0),
+                "stage": rt_status.get("stage", ""),
+                "error": rt_status.get("error"),
+            }
+        )
+    # Self-update download task
+    if upd_status.get("status") in ("downloading", "applying"):
+        items.append(
+            {
+                "id": "__update__",
+                "name": f"{APP_NAME} v{upd_status.get('latestVersion') or ''}",
+                "kind": "update",
+                "status": "downloading",
+                "pct": upd_status.get("pct", 0),
+                "speedMb": upd_status.get("speedMb", 0.0),
+                "stage": "应用更新并重启…" if upd_status["status"] == "applying" else "下载更新包…",
+                "error": upd_status.get("error"),
+            }
+        )
+    # GGUF model downloads
+    for task in downloads.get_active().values():
+        items.append(task)
+    return items
+
+
 def _build_snapshot() -> dict[str, Any]:
     settings = db.get_settings()
     hw = get_hardware_snapshot()
     discovered = discover_gguf_models(settings["downloadDir"])
     stats_map = db.get_all_model_stats()
     running_ids = runtime.get_running_ids()
+    rt_status = runtime_installer.get_status(hw["gpu"], hw["driver"])
+    upd_status = updater.get_status()
 
     models = []
     benchmarks: dict[str, Any] = {}
@@ -134,6 +177,11 @@ def _build_snapshot() -> dict[str, Any]:
 
     lan_ip = hw.get("lanIp") or "127.0.0.1"
     return {
+        "app": {
+            "name": APP_NAME,
+            "version": APP_VERSION,
+            "githubUrl": GITHUB_URL,
+        },
         "hardware": hw,
         "vramUsedGb": hw["vramUsedGb"],
         "gateway": {
@@ -149,7 +197,9 @@ def _build_snapshot() -> dict[str, Any]:
         "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
         "downloads": downloads.get_active(),
-        "runtime": runtime_installer.get_status(hw["gpu"], hw["driver"]),
+        "downloadQueue": _collect_unified_downloads(rt_status, upd_status),
+        "runtime": rt_status,
+        "update": upd_status,
         "runningModelIds": running_ids,
         "activeConfig": {
             "ctxSize": runtime.active_ctx_size if running_ids else settings["ctxSize"],
@@ -173,13 +223,70 @@ def api_snapshot():
 @app.get("/api/telemetry")
 def api_telemetry():
     gpu = get_gpu_live()
+    rt_status = runtime_installer.get_status(gpu["gpu"], gpu["driver"])
+    upd_status = updater.get_status()
     return {
         "vramUsedGb": gpu["vramUsedGb"],
         "vramTotalGb": gpu["vramTotalGb"],
         "runningModelIds": runtime.get_running_ids(),
         "downloads": downloads.get_active(),
-        "runtime": runtime_installer.get_status(gpu["gpu"], gpu["driver"]),
+        "downloadQueue": _collect_unified_downloads(rt_status, upd_status),
+        "runtime": rt_status,
+        "update": upd_status,
     }
+
+
+@app.post("/api/downloads/{task_id}/cancel")
+def api_cancel_download(task_id: str):
+    if task_id == "__runtime__":
+        runtime_installer.cancel()
+    elif task_id == "__update__":
+        updater.cancel_download()
+    else:
+        downloads.cancel(task_id)
+    return {"snapshot": _build_snapshot()}
+
+
+@app.post("/api/downloads/clear")
+def api_clear_downloads():
+    downloads.clear_finished()
+    runtime_installer.clear_finished()
+    return {"snapshot": _build_snapshot()}
+
+
+@app.post("/api/update/check")
+async def api_check_update():
+    st = await asyncio.to_thread(updater.check)
+    return {"update": st, "snapshot": _build_snapshot()}
+
+
+@app.post("/api/update/apply")
+def api_apply_update():
+    settings = db.get_settings()
+    prefer_domestic = settings["activeMirror"] in ("modelscope", "hf-mirror")
+    try:
+        st = updater.start_update(prefer_domestic=prefer_domestic, stop_runtime_cb=runtime.stop)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"update": st, "snapshot": _build_snapshot()}
+
+
+@app.delete("/api/models/{model_id}")
+async def api_delete_model(model_id: str):
+    settings = db.get_settings()
+    discovered = discover_gguf_models(settings["downloadDir"])
+    target = next((m for m in discovered if m["id"] == model_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="模型不存在")
+    if runtime.is_alive() and runtime.active_model_id == model_id:
+        await asyncio.to_thread(runtime.stop)
+    p = Path(target["path"])
+    try:
+        if p.exists():
+            p.unlink()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"删除模型文件失败: {exc}") from exc
+    return {"snapshot": _build_snapshot()}
 
 
 class InstallRuntimeReq(BaseModel):
@@ -284,6 +391,7 @@ async def api_benchmark():
 class DownloadReq(BaseModel):
     category: str
     catalogId: str | None = None
+    name: str | None = None
     repo: str | None = None
     file: str | None = None
     modelId: str | None = None
@@ -298,7 +406,10 @@ async def api_search_models(q: str = "", category: str = "llm"):
             items = [x for x in items if low in x["name"].lower()]
         return {"items": items}
     settings = db.get_settings()
-    items = await asyncio.to_thread(search_gguf_models, q, settings["activeMirror"])
+    hw = get_gpu_live()
+    items = await asyncio.to_thread(
+        search_gguf_models, q, settings["activeMirror"], hw["vramTotalGb"]
+    )
     return {"items": items}
 
 
@@ -320,7 +431,8 @@ def api_download_model(req: DownloadReq):
 
     if req.repo and req.file:
         mid = req.modelId or req.catalogId or req.file.replace(".gguf", "").lower()
-        task = downloads.start_gguf_download(mid, mirror_id, req.repo, req.file, dest_dir)
+        name = req.name or mid
+        task = downloads.start_gguf_download(mid, name, mirror_id, req.repo, req.file, dest_dir)
         return {"task": task, "snapshot": _build_snapshot()}
 
     if req.catalogId:
@@ -328,7 +440,7 @@ def api_download_model(req: DownloadReq):
         if not item:
             raise HTTPException(status_code=404, detail="未找到该预设模型")
         task = downloads.start_gguf_download(
-            item["id"], mirror_id, item["repo"], item["file"], dest_dir
+            item["id"], item["name"], mirror_id, item["repo"], item["file"], dest_dir
         )
         return {"task": task, "snapshot": _build_snapshot()}
 
@@ -428,7 +540,7 @@ def _require_running_llm() -> str:
             status_code=503,
             detail={
                 "error": {
-                    "message": "当前没有运行中的本地语言模型，请先在 LLM Station（http://127.0.0.1:8787）启用一个模型。",
+                    "message": f"当前没有运行中的本地语言模型，请先在 {APP_NAME}（http://127.0.0.1:8787）启用一个模型。",
                     "type": "service_unavailable",
                 }
             },
@@ -448,7 +560,7 @@ def v1_models(request: Request):
                 "id": "local",
                 "object": "model",
                 "created": int(time.time()),
-                "owned_by": "llm-station",
+                "owned_by": "llm-studio",
             }
         ],
     }

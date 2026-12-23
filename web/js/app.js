@@ -21,7 +21,10 @@ let draftCtxK = 32;
 let searchResults = null;
 let isSearching = false;
 let isPingingMirrors = false;
+let isCheckingUpdate = false;
+let dlPopoverOpen = false;
 const confirmingDeleteKeys = new Set();
+const confirmingDeleteModels = new Set();
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -143,6 +146,77 @@ function renderTopbar() {
   bar.style.width = `${pct.toFixed(1)}%`;
   bar.classList.toggle('high', pct >= 82);
   $('#top-vram-val').textContent = `${snap.vramUsedGb.toFixed(1)} / ${snap.hardware.vramTotalGb.toFixed(1)} GB`;
+
+  // Update badge dot on Settings nav
+  const updDot = $('#nav-dot-update');
+  if (updDot) updDot.classList.toggle('on', Boolean(snap.update && snap.update.hasUpdate));
+
+  renderDownloadManager();
+}
+
+function renderDownloadManager() {
+  const queue = snap.downloadQueue || [];
+  const activeTasks = queue.filter((t) => t.status === 'downloading');
+  const trigger = $('#btn-dl-manager');
+  const badge = $('#dl-active-badge');
+
+  trigger.classList.toggle('open', dlPopoverOpen);
+  trigger.classList.toggle('has-active', activeTasks.length > 0);
+  if (activeTasks.length > 0) {
+    const avgPct = Math.round(activeTasks.reduce((a, t) => a + (t.pct || 0), 0) / activeTasks.length);
+    badge.textContent = activeTasks.length > 1 ? `${activeTasks.length} · ${avgPct}%` : `${avgPct}%`;
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+
+  const pop = $('#dl-popover');
+  pop.classList.toggle('hidden', !dlPopoverOpen);
+  if (!dlPopoverOpen) return;
+
+  const list = $('#dl-task-list');
+  if (!queue.length) {
+    list.innerHTML = '<div class="dl-empty">当前无下载任务</div>';
+    return;
+  }
+
+  list.innerHTML = queue
+    .map((t) => {
+      const isActive = t.status === 'downloading';
+      const spd = t.speedMb > 0 ? `${t.speedMb.toFixed(1)} MB/s` : '';
+      const sizeInfo = t.totalMb > 0 ? `${t.downloadedMb || 0}/${t.totalMb} MB` : '';
+      const statusText =
+        t.status === 'done'
+          ? '已完成'
+          : t.status === 'cancelled'
+          ? '已取消'
+          : t.status === 'error'
+          ? `失败：${t.error || ''}`
+          : [t.stage || '下载中', sizeInfo, spd].filter(Boolean).join(' · ');
+
+      return `
+        <div class="dl-task-row">
+          <div class="dl-task-top">
+            <span class="dl-task-name" title="${t.name}">${t.name}</span>
+            ${
+              isActive
+                ? `<button class="dl-cancel-btn" data-cancel-dl="${t.id}">取消</button>`
+                : `<span class="badge mono">${t.status === 'done' ? '完成' : t.status === 'cancelled' ? '取消' : '错误'}</span>`
+            }
+          </div>
+          ${
+            isActive
+              ? `<div class="dl-bar"><div class="dl-bar-fill" style="width:${t.pct || 0}%"></div></div>`
+              : ''
+          }
+          <div class="dl-task-meta mono">
+            <span>${statusText}</span>
+            ${isActive ? `<span>${t.pct || 0}%</span>` : ''}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
 }
 
 function buildModelCard(m) {
@@ -171,6 +245,7 @@ function buildModelCard(m) {
     ? '<span class="status-badge running">运行中</span>'
     : '';
 
+  const confirmingDel = confirmingDeleteModels.has(m.id);
   const card = document.createElement('div');
   card.className = `model-card${isRunning ? ' active' : ''}`;
   card.innerHTML = `
@@ -186,11 +261,17 @@ function buildModelCard(m) {
         </span>
         ${speedHtml}
       </div>
-      ${
-        isRunning
-          ? `<button class="btn-subtle btn-xs" data-action="stop" data-id="${m.id}">停止</button>`
-          : `<button class="btn-primary btn-xs" data-action="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
-      }
+      <div class="model-card-actions">
+        <button class="icon-trash ${confirmingDel ? 'confirming' : ''}" data-action="delete" data-id="${m.id}" title="${confirmingDel ? '再点一次删除模型文件' : '删除本地模型'}" aria-label="删除模型">
+          ${TRASH_SVG}
+          ${confirmingDel ? '<span class="trash-confirm-label">确认</span>' : ''}
+        </button>
+        ${
+          isRunning
+            ? `<button class="btn-subtle btn-xs" data-action="stop" data-id="${m.id}">停止</button>`
+            : `<button class="btn-primary btn-xs" data-action="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
+        }
+      </div>
     </div>
   `;
   return card;
@@ -629,6 +710,34 @@ function renderSettingsView() {
     pingBtn.disabled = isPingingMirrors;
     pingBtn.textContent = isPingingMirrors ? '测速中…' : '测速';
   }
+
+  // About & GitHub Auto-Update
+  const appInfo = snap.app || { version: '0.2.0', githubUrl: 'https://github.com/lennox20070514-lang/LLM_Studio' };
+  const upd = snap.update || {};
+  $('#about-version').textContent = `v${appInfo.version}`;
+  $('#link-github').href = appInfo.githubUrl;
+
+  const noteEl = $('#about-update-note');
+  const chkBtn = $('#btn-check-update');
+  const applyBtn = $('#btn-apply-update');
+
+  chkBtn.disabled = isCheckingUpdate || upd.status === 'downloading' || upd.status === 'applying';
+  chkBtn.textContent = isCheckingUpdate ? '检查中…' : '检查更新';
+
+  if (upd.status === 'downloading') {
+    noteEl.textContent = `下载新版本 ${upd.pct || 0}%`;
+    applyBtn.classList.add('hidden');
+  } else if (upd.status === 'applying') {
+    noteEl.textContent = '正在应用更新并重启…';
+    applyBtn.classList.add('hidden');
+  } else if (upd.hasUpdate) {
+    noteEl.textContent = `发现新版 v${upd.latestVersion}`;
+    applyBtn.textContent = `更新至 v${upd.latestVersion}`;
+    applyBtn.classList.remove('hidden');
+  } else {
+    noteEl.textContent = upd.checkedAt ? '已是最新' : '';
+    applyBtn.classList.add('hidden');
+  }
 }
 
 function openAddModal(category) {
@@ -685,9 +794,13 @@ function renderCatalog() {
 
     const row = document.createElement('div');
     row.className = 'catalog-item';
+    const authorTag = item.author ? `<span class="catalog-author mono">${item.author}</span>` : '';
     row.innerHTML = `
       <div class="catalog-info">
-        <div class="catalog-name">${item.name}</div>
+        <div class="catalog-name-row">
+          <div class="catalog-name">${item.name}</div>
+          ${authorTag}
+        </div>
         <div class="catalog-meta mono">${sizeStr}约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
       </div>
       ${
@@ -714,6 +827,32 @@ function renderAll() {
 }
 
 async function handleModelAction(action, id) {
+  if (action === 'delete') {
+    if (!confirmingDeleteModels.has(id)) {
+      confirmingDeleteModels.add(id);
+      renderModelsView();
+      setTimeout(() => {
+        if (confirmingDeleteModels.delete(id)) renderModelsView();
+      }, 3000);
+      return;
+    }
+    confirmingDeleteModels.delete(id);
+    if (busyModelId) return;
+    busyModelId = id;
+    renderAll();
+    try {
+      const res = await api.deleteModel(id);
+      snap = res.snapshot;
+      showToast('模型文件已删除');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      busyModelId = null;
+      renderAll();
+    }
+    return;
+  }
+
   if (busyModelId) return;
   busyModelId = id;
   renderAll();
@@ -947,6 +1086,74 @@ function bindEvents() {
     startRuntimeInstall($('#select-env-backend').value);
   });
 
+  // PCL-style Download Manager popover
+  $('#btn-dl-manager').addEventListener('click', (e) => {
+    e.stopPropagation();
+    dlPopoverOpen = !dlPopoverOpen;
+    renderDownloadManager();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (dlPopoverOpen && !e.target.closest('#dl-manager-wrap')) {
+      dlPopoverOpen = false;
+      renderDownloadManager();
+    }
+  });
+
+  $('#btn-dl-clear').addEventListener('click', async () => {
+    const res = await api.clearDownloads();
+    snap = res.snapshot;
+    renderAll();
+  });
+
+  $('#dl-task-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-cancel-dl]');
+    if (!btn) return;
+    try {
+      const res = await api.cancelDownload(btn.dataset.cancelDl);
+      snap = res.snapshot;
+      renderAll();
+      showToast('已取消下载任务');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // GitHub Auto-Update actions
+  $('#btn-check-update').addEventListener('click', async () => {
+    if (isCheckingUpdate) return;
+    isCheckingUpdate = true;
+    renderSettingsView();
+    try {
+      const res = await api.checkUpdate();
+      snap = res.snapshot;
+      if (res.update?.hasUpdate) {
+        showToast(`发现新版本 v${res.update.latestVersion}`);
+      } else if (res.update?.error) {
+        showToast(`检查更新失败：${res.update.error}`);
+      } else {
+        showToast('当前已是最新版本');
+      }
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      isCheckingUpdate = false;
+      renderAll();
+    }
+  });
+
+  $('#btn-apply-update').addEventListener('click', async () => {
+    try {
+      const res = await api.applyUpdate();
+      snap = res.snapshot;
+      dlPopoverOpen = true;
+      renderAll();
+      showToast('开始下载新版本，完成后将自动重启覆盖升级…');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
   $('#btn-ping-mirrors').addEventListener('click', async () => {
     if (isPingingMirrors) return;
     isPingingMirrors = true;
@@ -1130,7 +1337,9 @@ function startTelemetryLoop() {
       snap.hardware.vramTotalGb = t.vramTotalGb;
       snap.runningModelIds = t.runningModelIds;
       snap.downloads = t.downloads;
+      if (t.downloadQueue) snap.downloadQueue = t.downloadQueue;
       if (t.runtime) snap.runtime = t.runtime;
+      if (t.update) snap.update = t.update;
       renderTopbar();
       if (hasRtInstall || hadRtInstall) renderRuntimeBanner();
 
