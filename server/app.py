@@ -30,6 +30,7 @@ from server.downloader import (
     probe_all_mirrors,
     probe_mirrors_async,
     search_gguf_models,
+    search_multimodal_models,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
 from server.paths import GATEWAY_LOG, WEB_DIR
@@ -194,6 +195,12 @@ def _build_snapshot() -> dict[str, Any]:
         "activeMirror": settings["activeMirror"],
         "downloadDir": settings["downloadDir"],
         "defaultDownloadDir": DEFAULT_DOWNLOAD_DIR,
+        "theme": {
+            "mode": settings["themeMode"],
+            "palette": settings["themePalette"],
+            "customBg": settings["themeCustomBg"],
+            "customAccent": settings["themeCustomAccent"],
+        },
         "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
         "downloads": downloads.get_active(),
@@ -222,12 +229,12 @@ def api_snapshot():
 
 @app.get("/api/telemetry")
 def api_telemetry():
-    gpu = get_gpu_live()
-    rt_status = runtime_installer.get_status(gpu["gpu"], gpu["driver"])
+    hw = get_hardware_snapshot()
+    rt_status = runtime_installer.get_status(hw["gpu"], hw["driver"])
     upd_status = updater.get_status()
     return {
-        "vramUsedGb": gpu["vramUsedGb"],
-        "vramTotalGb": gpu["vramTotalGb"],
+        "vramUsedGb": hw["vramUsedGb"],
+        "vramTotalGb": hw["vramTotalGb"],
         "runningModelIds": runtime.get_running_ids(),
         "downloads": downloads.get_active(),
         "downloadQueue": _collect_unified_downloads(rt_status, upd_status),
@@ -399,13 +406,12 @@ class DownloadReq(BaseModel):
 
 @app.get("/api/models/search")
 async def api_search_models(q: str = "", category: str = "llm"):
-    if category != "llm":
-        items = MODEL_CATALOG.get(category, [])
-        if q.strip():
-            low = q.strip().lower()
-            items = [x for x in items if low in x["name"].lower()]
-        return {"items": items}
     settings = db.get_settings()
+    if category != "llm":
+        items = await asyncio.to_thread(
+            search_multimodal_models, category, q, settings["activeMirror"]
+        )
+        return {"items": items}
     hw = get_gpu_live()
     items = await asyncio.to_thread(
         search_gguf_models, q, settings["activeMirror"], hw["vramTotalGb"]
@@ -487,6 +493,10 @@ class SettingsPatch(BaseModel):
     allowLan: bool | None = None
     activeMirror: str | None = None
     downloadDir: str | None = None
+    themeMode: str | None = None
+    themePalette: str | None = None
+    themeCustomBg: str | None = None
+    themeCustomAccent: str | None = None
 
 
 @app.post("/api/settings")
@@ -500,6 +510,14 @@ def api_update_settings(patch: SettingsPatch):
     if patch.downloadDir is not None:
         clean = patch.downloadDir.strip() or DEFAULT_DOWNLOAD_DIR
         db.set_setting("download_dir", clean)
+    if patch.themeMode in ("light", "dark"):
+        db.set_setting("theme_mode", patch.themeMode)
+    if patch.themePalette is not None:
+        db.set_setting("theme_palette", patch.themePalette.strip() or "warm")
+    if patch.themeCustomBg is not None:
+        db.set_setting("theme_custom_bg", patch.themeCustomBg.strip())
+    if patch.themeCustomAccent is not None:
+        db.set_setting("theme_custom_accent", patch.themeCustomAccent.strip())
     return {"snapshot": _build_snapshot()}
 
 
@@ -574,7 +592,7 @@ def v1_get_model(model_id: str, request: Request):
         "id": "local",
         "object": "model",
         "created": int(time.time()),
-        "owned_by": "llm-station",
+        "owned_by": "llm-studio",
     }
 
 

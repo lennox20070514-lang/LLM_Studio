@@ -20,9 +20,20 @@ let ctxDrawerOpen = false;
 let draftCtxK = 32;
 let searchResults = null;
 let isSearching = false;
+let searchTimer = null;
+let searchSeq = 0;
 let isPingingMirrors = false;
 let isCheckingUpdate = false;
 let dlPopoverOpen = false;
+let themeDrawerOpen = false;
+let confirmCallback = null;
+let themeState = {
+  mode: 'light',
+  palette: 'warm',
+  customBg: '#f3f7fc',
+  customAccent: '#4c7eb8'
+};
+let themeSaveTimer = null;
 const confirmingDeleteKeys = new Set();
 const confirmingDeleteModels = new Set();
 
@@ -87,12 +98,160 @@ async function copyText(text, btnEl, toastMsg = '已复制') {
   showToast(toastMsg);
 }
 
-function setTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('llm_station_theme', theme);
+const CUSTOM_CSS_KEYS = [
+  '--bg-page',
+  '--bg-sidebar',
+  '--bg-card',
+  '--bg-subtle',
+  '--bg-hover',
+  '--accent',
+  '--accent-hover',
+  '--accent-soft',
+  '--accent-border',
+  '--dot-l1',
+  '--dot-l2',
+  '--dot-l3',
+  '--dot-l4'
+];
+
+function hexToRgb(hex) {
+  const clean = (hex || '').replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return { r: 243, g: 247, b: 252 };
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16)
+  };
+}
+
+function rgbToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((v) => v.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+function mixHex(a, b, ratio) {
+  const ca = hexToRgb(a);
+  const cb = hexToRgb(b);
+  return rgbToHex(
+    ca.r + (cb.r - ca.r) * ratio,
+    ca.g + (cb.g - ca.g) * ratio,
+    ca.b + (cb.b - ca.b) * ratio
+  );
+}
+
+function applyThemeState(next, { persist = false } = {}) {
+  themeState = { ...themeState, ...next };
+  const root = document.documentElement;
+  root.setAttribute('data-theme', themeState.mode);
+
+  if (themeState.palette && themeState.palette !== 'warm' && themeState.palette !== 'custom') {
+    root.setAttribute('data-palette', themeState.palette);
+  } else {
+    root.removeAttribute('data-palette');
+  }
+
+  if (themeState.palette === 'custom') {
+    const isDark = themeState.mode === 'dark';
+    const bgHex = themeState.customBg || '#f3f7fc';
+    const accHex = themeState.customAccent || '#4c7eb8';
+    const accRgb = hexToRgb(accHex);
+    const bgRgb = hexToRgb(bgHex);
+    const lum = (0.299 * bgRgb.r + 0.587 * bgRgb.g + 0.114 * bgRgb.b) / 255;
+
+    if (isDark) {
+      const darkPage = mixHex('#141518', bgHex, 0.1);
+      root.style.setProperty('--bg-page', darkPage);
+      root.style.setProperty('--bg-sidebar', mixHex('#101114', bgHex, 0.08));
+      root.style.setProperty('--bg-card', mixHex('#1c1e22', bgHex, 0.12));
+      root.style.setProperty('--bg-subtle', mixHex('#24272c', bgHex, 0.14));
+      root.style.setProperty('--bg-hover', mixHex('#2e3138', bgHex, 0.15));
+      const darkAcc = mixHex(accHex, '#ffffff', 0.2);
+      const daRgb = hexToRgb(darkAcc);
+      root.style.setProperty('--accent', darkAcc);
+      root.style.setProperty('--accent-hover', mixHex(accHex, '#ffffff', 0.34));
+      root.style.setProperty('--accent-soft', `rgba(${daRgb.r}, ${daRgb.g}, ${daRgb.b}, 0.16)`);
+      root.style.setProperty('--accent-border', `rgba(${daRgb.r}, ${daRgb.g}, ${daRgb.b}, 0.36)`);
+      root.style.setProperty('--dot-l1', mixHex(darkPage, accHex, 0.25));
+      root.style.setProperty('--dot-l2', mixHex(darkPage, accHex, 0.45));
+      root.style.setProperty('--dot-l3', mixHex(darkPage, accHex, 0.7));
+      root.style.setProperty('--dot-l4', darkAcc);
+    } else {
+      // Keep custom light backgrounds airy & readable even if user picks a deep color
+      const softPage = lum < 0.72 ? mixHex(bgHex, '#ffffff', 0.78) : bgHex;
+      root.style.setProperty('--bg-page', softPage);
+      root.style.setProperty('--bg-sidebar', mixHex(softPage, '#000000', 0.035));
+      root.style.setProperty('--bg-card', '#ffffff');
+      root.style.setProperty('--bg-subtle', mixHex(softPage, '#000000', 0.055));
+      root.style.setProperty('--bg-hover', mixHex(softPage, '#000000', 0.095));
+      root.style.setProperty('--accent', accHex);
+      root.style.setProperty('--accent-hover', mixHex(accHex, '#000000', 0.14));
+      root.style.setProperty('--accent-soft', `rgba(${accRgb.r}, ${accRgb.g}, ${accRgb.b}, 0.12)`);
+      root.style.setProperty('--accent-border', `rgba(${accRgb.r}, ${accRgb.g}, ${accRgb.b}, 0.32)`);
+      root.style.setProperty('--dot-l1', mixHex('#ffffff', accHex, 0.24));
+      root.style.setProperty('--dot-l2', mixHex('#ffffff', accHex, 0.48));
+      root.style.setProperty('--dot-l3', accHex);
+      root.style.setProperty('--dot-l4', mixHex(accHex, '#000000', 0.22));
+    }
+  } else {
+    CUSTOM_CSS_KEYS.forEach((k) => root.style.removeProperty(k));
+  }
+
+  localStorage.setItem('llm_studio_theme_v1', JSON.stringify(themeState));
+  localStorage.setItem('llm_station_theme', themeState.mode);
+  syncThemeControls();
+
+  if (persist) {
+    clearTimeout(themeSaveTimer);
+    themeSaveTimer = setTimeout(() => {
+      api
+        .updateTheme({
+          themeMode: themeState.mode,
+          themePalette: themeState.palette,
+          themeCustomBg: themeState.customBg,
+          themeCustomAccent: themeState.customAccent
+        })
+        .catch(() => {});
+    }, 220);
+  }
+}
+
+function syncThemeControls() {
   $$('#theme-segmented .seg-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.themeVal === theme);
+    btn.classList.toggle('active', btn.dataset.themeVal === themeState.mode);
   });
+  $$('#palette-grid .palette-chip').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.palette === themeState.palette);
+  });
+  const bgInp = $('#input-custom-bg');
+  const accInp = $('#input-custom-accent');
+  if (bgInp && document.activeElement !== bgInp) bgInp.value = themeState.customBg;
+  if (accInp && document.activeElement !== accInp) accInp.value = themeState.customAccent;
+
+  const customBtn = $('#btn-theme-custom');
+  const drawer = $('#theme-custom-drawer');
+  if (customBtn && drawer) {
+    customBtn.classList.toggle('open', themeDrawerOpen);
+    customBtn.setAttribute('aria-expanded', String(themeDrawerOpen));
+    drawer.classList.toggle('hidden', !themeDrawerOpen);
+  }
+}
+
+function openConfirmModal({ title, message, confirmLabel = '确认', onConfirm }) {
+  confirmCallback = onConfirm;
+  $('#confirm-title').textContent = title;
+  $('#confirm-msg').textContent = message;
+  $('#btn-confirm-ok').textContent = confirmLabel;
+  $('#confirm-modal').classList.remove('hidden');
+}
+
+function closeConfirmModal() {
+  confirmCallback = null;
+  $('#confirm-modal').classList.add('hidden');
 }
 
 function switchView(view) {
@@ -339,8 +498,9 @@ function renderRuntimeBanner() {
   if (!rt || !banner) return;
 
   const isInstalling = rt.status === 'installing';
-  const isError = rt.status === 'error';
-  const showBanner = activeCategory === 'llm' && (!rt.installed || isInstalling || isError);
+  // Only prompt inside Models view when runtime is genuinely missing and not currently downloading;
+  // all active download progress / errors live folded inside the topbar Download Manager.
+  const showBanner = activeCategory === 'llm' && !rt.installed && !isInstalling;
   banner.classList.toggle('hidden', !showBanner);
 
   const populateSelect = (sel) => {
@@ -358,26 +518,8 @@ function renderRuntimeBanner() {
   populateSelect($('#select-env-backend'));
 
   if (showBanner) {
-    const progWrap = $('#runtime-banner-progress');
-    const actions = $('#runtime-banner-actions');
-    if (isInstalling) {
-      $('#runtime-banner-title').textContent = rt.stage || '正在安装 llama.cpp 推理内核…';
-      progWrap.classList.remove('hidden');
-      $('#runtime-progress-fill').style.width = `${rt.pct || 0}%`;
-      const spd = rt.speedMb > 0 ? ` · ${rt.speedMb.toFixed(1)} MB/s` : '';
-      $('#runtime-progress-text').textContent = `${rt.pct || 0}%${spd}`;
-      actions.classList.add('hidden');
-    } else if (isError) {
-      $('#runtime-banner-title').textContent = `内核安装失败：${rt.error || '请切换后端或镜像重试'}`;
-      progWrap.classList.add('hidden');
-      actions.classList.remove('hidden');
-      $('#btn-install-runtime').textContent = '重试安装';
-    } else {
-      $('#runtime-banner-title').textContent = `未检测到推理内核 · 推荐 ${rt.recommendedLabel || rt.recommended}`;
-      progWrap.classList.add('hidden');
-      actions.classList.remove('hidden');
-      $('#btn-install-runtime').textContent = '一键安装';
-    }
+    $('#runtime-banner-title').textContent = `未检测到推理内核 · 推荐 ${rt.recommendedLabel || rt.recommended}`;
+    $('#btn-install-runtime').textContent = '一键安装';
   }
 
   const envBtn = $('#btn-env-install-runtime');
@@ -665,10 +807,7 @@ function renderStatsView() {
 }
 
 function renderSettingsView() {
-  const curTheme = document.documentElement.getAttribute('data-theme') || 'light';
-  $$('#theme-segmented .seg-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.themeVal === curTheme);
-  });
+  syncThemeControls();
 
   if (document.activeElement !== $('#input-download-path')) {
     $('#input-download-path').value = snap.downloadDir || snap.defaultDownloadDir;
@@ -754,6 +893,9 @@ function openAddModal(category) {
 }
 
 function closeAddModal() {
+  clearTimeout(searchTimer);
+  searchSeq++;
+  isSearching = false;
   $('#add-modal').classList.add('hidden');
 }
 
@@ -780,7 +922,7 @@ function renderCatalog() {
 
   const items = getDisplayedCatalog();
   if (!items.length) {
-    list.innerHTML = `<div class="catalog-empty muted-text">无匹配结果，可点「搜索」在线检索 GGUF 仓库</div>`;
+    list.innerHTML = `<div class="catalog-empty muted-text">暂无匹配结果</div>`;
     return;
   }
 
@@ -805,7 +947,7 @@ function renderCatalog() {
       </div>
       ${
         isDownloading
-          ? `<div class="dl-progress-wrap"><div class="dl-bar"><div class="dl-bar-fill" style="width:${dlTask.pct}%"></div></div><span class="mono muted-text">${dlTask.pct}%</span></div>`
+          ? `<span class="badge mono">下载中</span>`
           : installed
           ? `<span class="badge">已下载</span>`
           : `<button class="btn-primary btn-xs" data-download-id="${item.id}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
@@ -1028,51 +1170,68 @@ function bindEvents() {
     try {
       const res = await api.downloadModel(activeCategory, item);
       snap = res.snapshot;
-      renderCatalog();
-      showToast(`已开始下载 ${item.name}`);
+      renderAll();
+      showToast(`已加入下载管理 · ${item.name}`);
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  const runOnlineSearch = async () => {
+  const runOnlineSearch = async (silent = false) => {
+    clearTimeout(searchTimer);
     const q = $('#input-model-search').value.trim();
     if (!q) {
       searchResults = null;
+      isSearching = false;
       renderCatalog();
       return;
     }
+    const mySeq = ++searchSeq;
     isSearching = true;
     renderCatalog();
     try {
       const res = await api.searchModels(q, activeCategory);
+      if (mySeq !== searchSeq) return;
       searchResults = res.items || [];
     } catch (err) {
-      showToast(err.message);
+      if (mySeq !== searchSeq) return;
+      if (!silent) showToast(err.message);
       searchResults = [];
     } finally {
-      isSearching = false;
-      renderCatalog();
+      if (mySeq === searchSeq) {
+        isSearching = false;
+        renderCatalog();
+      }
     }
   };
 
   $('#input-model-search').addEventListener('input', () => {
-    if (!$('#input-model-search').value.trim()) {
+    clearTimeout(searchTimer);
+    const q = $('#input-model-search').value.trim();
+    if (!q) {
+      searchSeq++;
       searchResults = null;
+      isSearching = false;
+      renderCatalog();
+      return;
     }
+    searchResults = null;
     renderCatalog();
+    if (q.length >= 2) {
+      searchTimer = setTimeout(() => runOnlineSearch(true), 420);
+    }
   });
   $('#input-model-search').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') runOnlineSearch();
+    if (e.key === 'Enter') runOnlineSearch(false);
   });
-  $('#btn-model-search').addEventListener('click', runOnlineSearch);
+  $('#btn-model-search').addEventListener('click', () => runOnlineSearch(false));
 
   const startRuntimeInstall = async (backend) => {
     try {
       const res = await api.installRuntime(backend);
       snap = res.snapshot;
       renderAll();
-      showToast('开始自动下载并配置 llama.cpp 内核…');
+      showToast('已加入下载管理 · 正在安装 llama.cpp');
     } catch (err) {
       showToast(err.message);
     }
@@ -1083,7 +1242,29 @@ function bindEvents() {
   });
 
   $('#btn-env-install-runtime').addEventListener('click', () => {
-    startRuntimeInstall($('#select-env-backend').value);
+    const sel = $('#select-env-backend');
+    const backend = sel.value;
+    const label = sel.options[sel.selectedIndex]?.text || backend;
+    if (snap.runtime && snap.runtime.installed) {
+      openConfirmModal({
+        title: '重新安装推理内核',
+        message: `将使用 ${label} 下载最新版 llama.cpp 并覆盖当前内核；若模型正在运行将先自动停止。确认继续？`,
+        confirmLabel: '确认重装',
+        onConfirm: () => startRuntimeInstall(backend)
+      });
+    } else {
+      startRuntimeInstall(backend);
+    }
+  });
+
+  $('#btn-confirm-cancel').addEventListener('click', closeConfirmModal);
+  $('#confirm-modal').addEventListener('click', (e) => {
+    if (e.target.id === 'confirm-modal') closeConfirmModal();
+  });
+  $('#btn-confirm-ok').addEventListener('click', () => {
+    const cb = confirmCallback;
+    closeConfirmModal();
+    if (cb) cb();
   });
 
   // PCL-style Download Manager popover
@@ -1294,9 +1475,36 @@ function bindEvents() {
 
   $$('#theme-segmented .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      setTheme(btn.dataset.themeVal);
+      applyThemeState({ mode: btn.dataset.themeVal }, { persist: true });
       showToast(btn.dataset.themeVal === 'dark' ? '已切换深色主题' : '已切换浅色主题');
     });
+  });
+
+  $('#btn-theme-custom').addEventListener('click', () => {
+    themeDrawerOpen = !themeDrawerOpen;
+    syncThemeControls();
+  });
+
+  $('#palette-grid').addEventListener('click', (e) => {
+    const chip = e.target.closest('.palette-chip[data-palette]');
+    if (!chip) return;
+    applyThemeState({ palette: chip.dataset.palette }, { persist: true });
+  });
+
+  $('#input-custom-bg').addEventListener('input', (e) => {
+    applyThemeState({ palette: 'custom', customBg: e.target.value }, { persist: true });
+  });
+
+  $('#input-custom-accent').addEventListener('input', (e) => {
+    applyThemeState({ palette: 'custom', customAccent: e.target.value }, { persist: true });
+  });
+
+  $('#btn-reset-theme').addEventListener('click', () => {
+    applyThemeState(
+      { palette: 'warm', customBg: '#f3f7fc', customAccent: '#4c7eb8' },
+      { persist: true }
+    );
+    showToast('已恢复默认配色');
   });
 
   $('#btn-save-path').addEventListener('click', async () => {
@@ -1345,7 +1553,7 @@ function startTelemetryLoop() {
 
       if (prevRun !== nextRun || (hadActiveDl && !hasActiveDl) || (hadRtInstall && !hasRtInstall)) {
         await refreshSnapshot();
-        if (hadRtInstall && !hasRtInstall && snap.runtime?.installed) {
+        if (hadRtInstall && !hasRtInstall && snap.runtime?.status === 'done') {
           showToast('llama.cpp 推理内核安装完成');
         }
       } else if (hasActiveDl && !$('#add-modal').classList.contains('hidden')) {
@@ -1376,10 +1584,22 @@ function initNativeWindowControls() {
 }
 
 async function init() {
-  const savedTheme = localStorage.getItem('llm_station_theme') || 'light';
-  setTheme(savedTheme);
+  try {
+    const raw = localStorage.getItem('llm_studio_theme_v1');
+    if (raw) {
+      applyThemeState(JSON.parse(raw));
+    } else {
+      const legacy = localStorage.getItem('llm_station_theme') || 'light';
+      applyThemeState({ mode: legacy, palette: 'warm' });
+    }
+  } catch {
+    applyThemeState({ mode: 'light', palette: 'warm' });
+  }
   initNativeWindowControls();
   snap = await api.getSnapshot();
+  if (snap.theme) {
+    applyThemeState(snap.theme);
+  }
   bindEvents();
   renderAll();
   startTelemetryLoop();

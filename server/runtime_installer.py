@@ -125,6 +125,21 @@ class RuntimeInstaller:
                 return True
         return False
 
+    def _safe_cleanup(self, dl_dir: Path) -> None:
+        if not dl_dir.exists():
+            return
+        for _ in range(3):
+            leftovers = False
+            for p in list(dl_dir.glob("*")):
+                try:
+                    if p.is_file():
+                        p.unlink(missing_ok=True)
+                except OSError:
+                    leftovers = True
+            if not leftovers:
+                return
+            time.sleep(0.15)
+
     def clear_finished(self) -> None:
         with self._lock:
             if self._state["status"] in ("done", "cancelled", "error"):
@@ -172,6 +187,12 @@ class RuntimeInstaller:
         with self._lock:
             self._state.update(kwargs)
 
+    def _update_progress(self, **kwargs: Any) -> None:
+        with self._lock:
+            if self._cancel_evt.is_set() or self._state.get("status") != "installing":
+                return
+            self._state.update(kwargs)
+
     def _download_asset(
         self,
         tag: str,
@@ -192,6 +213,8 @@ class RuntimeInstaller:
         last_err = None
 
         for cand in urls:
+            if self._cancel_evt.is_set():
+                raise InterruptedError("cancelled")
             try:
                 req = urllib.request.Request(
                     cand, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
@@ -210,11 +233,13 @@ class RuntimeInstaller:
                 last_err = exc
                 continue
 
+        if self._cancel_evt.is_set():
+            raise InterruptedError("cancelled")
         if not chosen_url:
             raise RuntimeError(f"无法下载 {filename}: {last_err}")
 
         if dest.exists() and total > 0 and dest.stat().st_size == total:
-            self._update(pct=pct_end)
+            self._update_progress(pct=pct_end)
             return
 
         threads = 8 if supports_ranges and total > 8 * 1024 * 1024 else 1
@@ -223,10 +248,12 @@ class RuntimeInstaller:
         lock = threading.Lock()
 
         def report(cur: int) -> None:
+            if self._cancel_evt.is_set():
+                return
             frac = (cur / total) if total else 0.0
             pct = int(pct_start + (pct_end - pct_start) * min(1.0, frac))
             spd = cur / max(time.time() - t0, 0.1) / (1024**2)
-            self._update(pct=pct, speedMb=round(spd, 2))
+            self._update_progress(pct=pct, speedMb=round(spd, 2))
 
         if threads == 1:
             tmp = Path(f"{dest}.downloading")
@@ -295,18 +322,34 @@ class RuntimeInstaller:
                 except InterruptedError:
                     raise
                 except Exception:
-                    if attempt == 5 or self._cancel_evt.is_set():
+                    if self._cancel_evt.is_set():
+                        raise InterruptedError("cancelled")
+                    if attempt == 5:
                         raise
                     time.sleep(2 * (attempt + 1))
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
             futs = [pool.submit(fetch_part, s, e) for s, e in ranges]
+            first_err: BaseException | None = None
             for fut in futs:
-                fut.result()
+                try:
+                    fut.result()
+                except BaseException as exc:
+                    if first_err is None:
+                        first_err = exc
+            if self._cancel_evt.is_set():
+                raise InterruptedError("cancelled")
+            if first_err is not None:
+                raise first_err
+
+        if self._cancel_evt.is_set():
+            raise InterruptedError("cancelled")
 
         tmp_out = Path(f"{dest}.merging")
         with open(tmp_out, "wb") as out_f:
             for s, _ in ranges:
+                if self._cancel_evt.is_set():
+                    raise InterruptedError("cancelled")
                 part = Path(f"{dest}.part{s}")
                 with open(part, "rb") as in_f:
                     while True:
@@ -322,27 +365,33 @@ class RuntimeInstaller:
         dl_dir = DATA_DIR / "downloads" / "runtime"
         try:
             tag = _resolve_latest_tag()
+            if self._cancel_evt.is_set():
+                raise InterruptedError("cancelled")
             assets = _asset_names_for_backend(tag, backend)
             prefer_domestic = active_mirror in ("modelscope", "hf-mirror")
 
             zips: list[Path] = []
             span = 88 // max(1, len(assets))
             for idx, fname in enumerate(assets):
+                if self._cancel_evt.is_set():
+                    raise InterruptedError("cancelled")
                 p0 = 4 + idx * span
                 p1 = p0 + span
-                self._update(stage=f"下载 {fname} ({idx + 1}/{len(assets)})…", pct=p0)
+                self._update_progress(stage=f"下载 {fname} ({idx + 1}/{len(assets)})…", pct=p0)
                 out_zip = dl_dir / fname
                 self._download_asset(tag, fname, out_zip, prefer_domestic, p0, p1)
                 zips.append(out_zip)
 
-            self._update(stage="正在解压推理内核…", pct=93, speedMb=0.0)
+            if self._cancel_evt.is_set():
+                raise InterruptedError("cancelled")
+            self._update_progress(stage="正在解压推理内核…", pct=93, speedMb=0.0)
             LLAMA_DIR.mkdir(parents=True, exist_ok=True)
             for zpath in zips:
                 with zipfile.ZipFile(zpath, "r") as zf:
                     zf.extractall(LLAMA_DIR)
                 zpath.unlink(missing_ok=True)
 
-            self._update(stage="正在校验内核…", pct=98)
+            self._update_progress(stage="正在校验内核…", pct=98)
             ver = _verify_installed_version()
             if not ver:
                 raise RuntimeError("解压完成但无法运行 llama-server.exe，请尝试切换 Vulkan 或 CPU 后端")
@@ -353,8 +402,11 @@ class RuntimeInstaller:
             hardware.reset_static_cache()
             self._update(status="done", pct=100, stage=f"已安装 llama.cpp {ver}", error=None)
         except InterruptedError:
-            for p in dl_dir.glob("*"):
-                p.unlink(missing_ok=True)
+            self._safe_cleanup(dl_dir)
             self._update(status="cancelled", stage="已取消", speedMb=0.0, error=None)
         except Exception as exc:
-            self._update(status="error", stage="安装失败", speedMb=0.0, error=str(exc))
+            if self._cancel_evt.is_set():
+                self._safe_cleanup(dl_dir)
+                self._update(status="cancelled", stage="已取消", speedMb=0.0, error=None)
+            else:
+                self._update(status="error", stage="安装失败", speedMb=0.0, error=str(exc))

@@ -226,4 +226,7 @@ class AppUpdater:
             self._update(status="ready", pct=0, speedMb=0.0, error=None)
         except Exception as exc:
             new_exe.unlink(missing_ok=True)
-            self._update(status="error", pct=0, speedMb=0.0, error=str(exc))
+            if self._cancel_evt.is_set():
+                self._update(status="ready", pct=0, speedMb=0.0, error=None)
+            else:
+                self._update(status="error", pct=0, speedMb=0.0, error=str(exc))

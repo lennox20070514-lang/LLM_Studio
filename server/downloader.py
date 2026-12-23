@@ -1,8 +1,9 @@
-"""Curated catalog, live mirror ping, smart VRAM-aware GGUF search & cancelable multi-threaded downloader."""
+"""Curated catalog, live mirror ping, comprehensive VRAM-aware multi-modal search & cancelable downloader."""
 
 from __future__ import annotations
 
 import concurrent.futures
+import math
 import re
 import threading
 import time
@@ -29,6 +30,44 @@ TRUSTED_AUTHORS = {
     "meta-llama",
     "mistralai",
     "lmstudio-community",
+    "mradermacher",
+    "quantstack",
+    "black-forest-labs",
+    "stabilityai",
+    "wan-ai",
+    "tencent",
+    "lightricks",
+    "comfy-org",
+    "funaudiollm",
+    "fishaudio",
+    "hexgrad",
+    "openai",
+    "systran",
+    "swivid",
+    "alibaba-pai",
+}
+
+CN_QUERY_ALIASES: dict[str, str] = {
+    "千问": "qwen",
+    "通义": "qwen",
+    "通义千问": "qwen",
+    "深度求索": "deepseek",
+    "智谱": "glm",
+    "清言": "glm",
+    "羊驼": "llama",
+    "谷歌": "gemma",
+    "微软": "phi",
+    "混元": "hunyuan",
+    "万相": "wan",
+    "通义万相": "wan",
+    "书生": "internlm",
+    "百川": "baichuan",
+    "月之暗面": "kimi",
+    "豆包": "doubao",
+    "可灵": "kling",
+    "语音": "tts",
+    "生图": "flux",
+    "视频": "wan",
 }
 
 MIRROR_DEFS = [
@@ -85,6 +124,33 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "file": "Qwen3-4B-Q4_K_M.gguf",
         },
         {
+            "id": "qwen2.5-coder-7b",
+            "name": "Qwen2.5-Coder-7B",
+            "vramGb": 5.2,
+            "sizeGb": 4.36,
+            "estTps": 86,
+            "repo": "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+            "file": "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+        },
+        {
+            "id": "qwen2.5-coder-14b",
+            "name": "Qwen2.5-Coder-14B",
+            "vramGb": 9.2,
+            "sizeGb": 8.37,
+            "estTps": 46,
+            "repo": "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
+            "file": "Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
+        },
+        {
+            "id": "deepseek-r1-0528-qwen3-8b",
+            "name": "DeepSeek-R1-0528-Qwen3-8B",
+            "vramGb": 5.6,
+            "sizeGb": 4.77,
+            "estTps": 80,
+            "repo": "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF",
+            "file": "DeepSeek-R1-0528-Qwen3-8B-UD-Q4_K_XL.gguf",
+        },
+        {
             "id": "deepseek-r1-7b",
             "name": "DeepSeek-R1-Qwen-7B",
             "vramGb": 5.1,
@@ -101,6 +167,24 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "estTps": 46,
             "repo": "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
             "file": "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf",
+        },
+        {
+            "id": "llama-3.1-8b",
+            "name": "Llama-3.1-8B-Instruct",
+            "vramGb": 5.4,
+            "sizeGb": 4.58,
+            "estTps": 84,
+            "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+            "file": "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+        },
+        {
+            "id": "llama-3.2-3b",
+            "name": "Llama-3.2-3B-Instruct",
+            "vramGb": 2.7,
+            "sizeGb": 1.88,
+            "estTps": 135,
+            "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+            "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
         },
         {
             "id": "gemma-3-4b",
@@ -121,6 +205,15 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "file": "gemma-3-12b-it-UD-Q4_K_XL.gguf",
         },
         {
+            "id": "ministral-3-8b",
+            "name": "Ministral-3-8B-Instruct",
+            "vramGb": 5.7,
+            "sizeGb": 4.84,
+            "estTps": 80,
+            "repo": "mistralai/Ministral-3-8B-Instruct-2512-GGUF",
+            "file": "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf",
+        },
+        {
             "id": "phi-4-mini",
             "name": "Phi-4 Mini",
             "vramGb": 3.0,
@@ -128,6 +221,24 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "estTps": 124,
             "repo": "unsloth/Phi-4-mini-instruct-GGUF",
             "file": "Phi-4-mini-instruct-Q4_K_M.gguf",
+        },
+        {
+            "id": "glm-4.7-flash",
+            "name": "GLM-4.7-Flash",
+            "vramGb": 17.2,
+            "sizeGb": 16.32,
+            "estTps": 34,
+            "repo": "unsloth/GLM-4.7-Flash-GGUF",
+            "file": "GLM-4.7-Flash-UD-Q4_K_XL.gguf",
+        },
+        {
+            "id": "qwen3-coder-30b-a3b",
+            "name": "Qwen3-Coder-30B-A3B",
+            "vramGb": 17.3,
+            "sizeGb": 16.45,
+            "estTps": 32,
+            "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+            "file": "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf",
         },
         {
             "id": "qwen3-30b-a3b",
@@ -149,18 +260,29 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
         },
     ],
     "audio": [
-        {"id": "cosyvoice-2", "name": "CosyVoice 2", "vramGb": 3.2, "estMetric": "Phase 2"},
-        {"id": "fish-speech", "name": "Fish Speech 1.5", "vramGb": 3.8, "estMetric": "Phase 2"},
-        {"id": "sensevoice", "name": "SenseVoice", "vramGb": 1.4, "estMetric": "Phase 2"},
-        {"id": "faster-whisper", "name": "faster-whisper", "vramGb": 1.8, "estMetric": "Phase 2"},
+        {"id": "cosyvoice-2", "name": "CosyVoice 2", "author": "FunAudioLLM", "vramGb": 3.2, "estMetric": "Phase 2"},
+        {"id": "fish-speech", "name": "Fish Speech 1.5", "author": "fishaudio", "vramGb": 3.8, "estMetric": "Phase 2"},
+        {"id": "kokoro-82m", "name": "Kokoro 82M", "author": "hexgrad", "vramGb": 0.6, "estMetric": "Phase 2"},
+        {"id": "f5-tts", "name": "F5-TTS", "author": "SWivid", "vramGb": 2.4, "estMetric": "Phase 2"},
+        {"id": "sensevoice", "name": "SenseVoice", "author": "FunAudioLLM", "vramGb": 1.4, "estMetric": "Phase 2"},
+        {"id": "whisper-large-v3-turbo", "name": "Whisper Large v3 Turbo", "author": "openai", "vramGb": 2.2, "estMetric": "Phase 2"},
+        {"id": "faster-whisper", "name": "faster-whisper", "author": "Systran", "vramGb": 1.8, "estMetric": "Phase 2"},
     ],
     "image": [
-        {"id": "flux-schnell-fp8", "name": "FLUX.1 schnell", "vramGb": 8.6, "estMetric": "Phase 2"},
-        {"id": "qwen-image-q4", "name": "Qwen-Image", "vramGb": 9.2, "estMetric": "Phase 2"},
+        {"id": "flux-schnell-fp8", "name": "FLUX.1 schnell", "author": "black-forest-labs", "vramGb": 8.6, "estMetric": "Phase 2"},
+        {"id": "flux-1-dev", "name": "FLUX.1 dev", "author": "black-forest-labs", "vramGb": 11.4, "estMetric": "Phase 2"},
+        {"id": "flux-2-klein-4b", "name": "FLUX.2 Klein 4B", "author": "Comfy-Org", "vramGb": 5.2, "estMetric": "Phase 2"},
+        {"id": "qwen-image-q4", "name": "Qwen-Image", "author": "Qwen", "vramGb": 9.2, "estMetric": "Phase 2"},
+        {"id": "sd-3.5-medium", "name": "Stable Diffusion 3.5 Medium", "author": "stabilityai", "vramGb": 6.8, "estMetric": "Phase 2"},
+        {"id": "sdxl-turbo", "name": "SDXL Turbo", "author": "stabilityai", "vramGb": 5.4, "estMetric": "Phase 2"},
     ],
     "video": [
-        {"id": "wan-2.2-5b", "name": "Wan 2.2 5B", "vramGb": 9.8, "estMetric": "Phase 2"},
-        {"id": "wan-2.1-14b-q4", "name": "Wan 2.1 14B", "vramGb": 11.2, "estMetric": "Phase 2"},
+        {"id": "wan-2.2-5b", "name": "Wan 2.2 5B", "author": "Wan-AI", "vramGb": 9.8, "estMetric": "Phase 2"},
+        {"id": "wan-2.1-14b-q4", "name": "Wan 2.1 14B", "author": "Wan-AI", "vramGb": 11.2, "estMetric": "Phase 2"},
+        {"id": "wan-2.1-1.3b", "name": "Wan 2.1 1.3B", "author": "Wan-AI", "vramGb": 5.5, "estMetric": "Phase 2"},
+        {"id": "hunyuan-video", "name": "HunyuanVideo", "author": "tencent", "vramGb": 11.8, "estMetric": "Phase 2"},
+        {"id": "ltx-video", "name": "LTX-Video", "author": "Lightricks", "vramGb": 6.4, "estMetric": "Phase 2"},
+        {"id": "cogvideox-5b", "name": "CogVideoX-5B", "author": "THUDM", "vramGb": 10.6, "estMetric": "Phase 2"},
     ],
 }
 
@@ -199,31 +321,72 @@ def probe_mirrors_async() -> None:
 
 
 def build_download_url(mirror_id: str, repo: str, filename: str) -> str:
+    clean_file = filename.lstrip("/")
     if mirror_id == "modelscope":
-        return f"https://modelscope.cn/models/{repo}/resolve/master/{filename}"
+        return f"https://modelscope.cn/models/{repo}/resolve/master/{clean_file}"
     if mirror_id == "hf-mirror":
-        return f"https://hf-mirror.com/{repo}/resolve/main/{filename}"
-    return f"https://huggingface.co/{repo}/resolve/main/{filename}"
+        return f"https://hf-mirror.com/{repo}/resolve/main/{clean_file}"
+    return f"https://huggingface.co/{repo}/resolve/main/{clean_file}"
 
 
-def _pick_best_gguf(files: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _normalize_query(q: str) -> str:
+    text = (q or "").strip()
+    if not text:
+        return ""
+    for cn, en in CN_QUERY_ALIASES.items():
+        if cn in text:
+            text = text.replace(cn, f" {en} ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _estimate_size_gb_from_name(name: str, filename: str = "") -> float:
+    combined = f"{name} {filename}"
+    m = re.search(r"(\d+(?:\.\d+)?)\s*[bB]\b", combined)
+    params_b = float(m.group(1)) if m else 8.0
+    low = filename.lower()
+    if "q8_0" in low:
+        bpp = 1.06
+    elif "q6_k" in low:
+        bpp = 0.82
+    elif "q5_k" in low:
+        bpp = 0.72
+    elif "q3_k" in low or "iq3" in low:
+        bpp = 0.48
+    elif "q2_k" in low or "iq2" in low:
+        bpp = 0.36
+    elif "bf16" in low or "f16" in low:
+        bpp = 2.0
+    else:
+        bpp = 0.60
+    return round(max(0.4, params_b * bpp), 2)
+
+
+def _pick_best_gguf(files: list[dict[str, Any]], allow_subdirs: bool = True) -> dict[str, Any] | None:
     candidates = []
     for f in files:
-        name = f.get("Name") or f.get("path") or ""
+        name = f.get("Name") or f.get("path") or f.get("rfilename") or ""
         size = int(f.get("Size") or f.get("size") or 0)
         low = name.lower()
         if not low.endswith(".gguf"):
             continue
-        if "mmproj" in low or "-of-" in low or "/" in name:
+        if "mmproj" in low or "-of-" in low:
             continue
-        candidates.append({"name": name, "size": size})
+        if not allow_subdirs and "/" in name:
+            continue
+        candidates.append({"name": name, "size": size, "is_root": "/" not in name})
     if not candidates:
         return None
-    for pref in ("ud-q4_k_xl", "q4_k_m", "q4_k_s", "iq4_xs", "q5_k_m", "q4_0", "q6_k"):
-        hit = next((c for c in candidates if pref in c["name"].lower()), None)
+    # Prefer root-level single files over nested subdir files when both exist
+    root_only = [c for c in candidates if c["is_root"]]
+    pool = root_only if root_only else candidates
+    for pref in ("ud-q4_k_xl", "q4_k_m", "q4_k_s", "iq4_xs", "iq4_nl", "q5_k_m", "q4_0", "q6_k", "q8_0"):
+        hit = next((c for c in pool if pref in c["name"].lower()), None)
         if hit:
             return hit
-    return sorted(candidates, key=lambda x: x["size"])[0]
+    with_size = [c for c in pool if c["size"] > 0]
+    if with_size:
+        return sorted(with_size, key=lambda x: x["size"])[0]
+    return pool[0]
 
 
 def _est_tps_from_gb(size_gb: float) -> int:
@@ -249,7 +412,7 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
             try:
                 if src == "modelscope":
                     r = client.get(
-                        f"https://modelscope.cn/api/v1/models/{repo}/repo/files?Revision=master&Recursive=False"
+                        f"https://modelscope.cn/api/v1/models/{repo}/repo/files?Revision=master&Recursive=True"
                     )
                     if r.status_code != 200:
                         continue
@@ -260,12 +423,16 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
                     if r.status_code != 200:
                         continue
                     files = r.json() if isinstance(r.json(), list) else []
-                pick = _pick_best_gguf(files)
+                pick = _pick_best_gguf(files, allow_subdirs=True)
                 if pick:
-                    size_gb = round(pick["size"] / (1024**3), 2) if pick["size"] else 5.0
                     author = repo.split("/")[0] if "/" in repo else ""
                     short_name = repo.split("/")[-1]
                     short_name = re.sub(r"[-_]?GGUF$", "", short_name, flags=re.IGNORECASE)
+                    size_gb = (
+                        round(pick["size"] / (1024**3), 2)
+                        if pick["size"] > 0
+                        else _estimate_size_gb_from_name(short_name, pick["name"])
+                    )
                     mid = re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower()
                     return {
                         "id": mid,
@@ -283,114 +450,294 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
     return None
 
 
+def _fetch_exact_size_gb(repo: str, filename: str, base: str) -> float | None:
+    if "/" in filename:
+        return None
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=True) as client:
+            r = client.get(f"{base}/api/models/{repo}/tree/main")
+            if r.status_code == 200 and isinstance(r.json(), list):
+                for f in r.json():
+                    if f.get("path") == filename and int(f.get("size") or 0) > 0:
+                        return round(int(f["size"]) / (1024**3), 2)
+    except Exception:
+        pass
+    return None
+
+
 def _score_search_item(item: dict[str, Any], query_low: str, vram_gb: float) -> float:
     score = 0.0
     repo = item.get("repo") or ""
     author = (item.get("author") or (repo.split("/")[0] if "/" in repo else "")).lower()
     name_low = (item.get("name") or "").lower()
     est_vram = float(item.get("vramGb") or 10.0)
+    downloads = int(item.get("downloads") or 0)
 
     # 1. Trusted official & reputable quantization publishers
     if author in TRUSTED_AUTHORS:
-        score += 110.0
+        score += 105.0
     if item.get("curated"):
-        score += 40.0
+        score += 45.0
 
-    # 2. Fits local GPU VRAM cleanly
+    # 2. Popularity boost (log-scaled)
+    if downloads > 0:
+        score += min(45.0, math.log10(downloads + 1) * 9.0)
+
+    # 3. Fits local GPU VRAM cleanly
     if est_vram <= max(4.0, vram_gb - 0.5):
-        score += 75.0
+        score += 65.0
     elif est_vram <= vram_gb * 1.45:
         score += 15.0
     else:
+        score -= 35.0
+
+    # 4. Penalize noisy community fine-tune names
+    if len(name_low) > 36:
+        score -= 25.0
+    if any(bad in name_low for bad in ("heretic", "uncensored", "abliterated", "franken", "roleplay")):
         score -= 45.0
 
-    # 3. Penalize bloated / noisy community fine-tune names
-    if len(name_low) > 34:
-        score -= 30.0
-    if any(bad in name_low for bad in ("heretic", "uncensored", "abliterated", "franken")):
-        score -= 40.0
-
-    # 4. Query relevance
-    if query_low in name_low:
-        score += 25.0
+    # 5. Query relevance
+    tokens = [t for t in re.split(r"[\s\-_/]+", query_low) if t]
+    if query_low and query_low in name_low:
+        score += 35.0
+    elif tokens and all(t in name_low or t in repo.lower() for t in tokens):
+        score += 24.0
     return score
+
+
+def _extract_repo_from_query(q: str) -> str | None:
+    if " " in q or "/" not in q:
+        return None
+    clean = q.strip().strip("/")
+    if clean.startswith("http"):
+        # Handle huggingface.co/owner/repo, hf-mirror.com/owner/repo, modelscope.cn/models/owner/repo
+        m = re.search(r"modelscope\.cn/models/([^/]+/[^/]+)", clean)
+        if m:
+            return m.group(1)
+        m = re.search(r"(?:huggingface\.co|hf-mirror\.com)/([^/]+/[^/]+)", clean)
+        if m:
+            return m.group(1)
+        parts = [p for p in clean.split("/") if p]
+        return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else None
+    parts = [p for p in clean.split("/") if p]
+    return f"{parts[0]}/{parts[1]}" if len(parts) == 2 else None
 
 
 def search_gguf_models(
     query: str, mirror_id: str = "modelscope", vram_total_gb: float = 12.0
 ) -> list[dict[str, Any]]:
-    q = (query or "").strip()
-    if not q:
+    raw_q = (query or "").strip()
+    if not raw_q:
         return list(MODEL_CATALOG["llm"])
 
-    # Direct owner/repo lookup
-    if "/" in q and " " not in q:
-        clean_repo = q.strip("/")
-        if clean_repo.startswith("http"):
-            parts = [p for p in clean_repo.split("/") if p]
-            if len(parts) >= 2:
-                clean_repo = f"{parts[-2]}/{parts[-1]}"
-        res = _inspect_repo_gguf(clean_repo, mirror_id)
+    # Direct owner/repo or URL lookup
+    direct_repo = _extract_repo_from_query(raw_q)
+    if direct_repo:
+        res = _inspect_repo_gguf(direct_repo, mirror_id)
         return [res] if res else []
 
+    q = _normalize_query(raw_q)
     low_q = q.lower()
+    raw_low = raw_q.lower()
     results: list[dict[str, Any]] = []
     seen_repos: set[str] = set()
 
+    # 1. Local curated catalog matches
+    tokens = [t for t in re.split(r"[\s\-_/]+", low_q) if t]
     for item in MODEL_CATALOG["llm"]:
-        if low_q in item["name"].lower() or low_q in item["repo"].lower() or low_q in item["id"].lower():
+        hay = f"{item['name']} {item['repo']} {item['id']}".lower()
+        if low_q in hay or raw_low in hay or (tokens and all(t in hay for t in tokens)):
             copy = dict(item)
             copy["author"] = item["repo"].split("/")[0]
             copy["curated"] = True
             results.append(copy)
             seen_repos.add(item["repo"].lower())
 
+    # 2. Fast single-shot online search with full=true (returns siblings + downloads)
     api_bases = (
         ["https://huggingface.co", "https://hf-mirror.com"]
         if mirror_id == "huggingface"
         else ["https://hf-mirror.com", "https://huggingface.co"]
     )
-    raw_candidates: list[tuple[int, str]] = []
-    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+
+    queries_to_try = [q]
+    # Also try spacing letter-digit transitions like "llama3" -> "llama 3" or "gemma3" -> "gemma 3"
+    spaced = re.sub(r"([a-zA-Z])(\d)", r"\1 \2", q)
+    if spaced.lower() != low_q:
+        queries_to_try.append(spaced)
+
+    chosen_base = api_bases[0]
+    online_items: list[dict[str, Any]] = []
+
+    with httpx.Client(timeout=10.0, follow_redirects=True) as client:
         for base in api_bases:
-            try:
-                r = client.get(
-                    f"{base}/api/models",
-                    params={
-                        "search": f"{q} GGUF",
-                        "filter": "gguf",
-                        "sort": "downloads",
-                        "direction": "-1",
-                        "limit": "20",
-                    },
-                )
-                if r.status_code == 200 and isinstance(r.json(), list):
+            fetched_any = False
+            for q_variant in queries_to_try:
+                try:
+                    r = client.get(
+                        f"{base}/api/models",
+                        params={
+                            "search": q_variant,
+                            "filter": "gguf",
+                            "sort": "downloads",
+                            "direction": "-1",
+                            "limit": "40",
+                            "full": "true",
+                        },
+                        headers={"User-Agent": USER_AGENT},
+                    )
+                    if r.status_code != 200 or not isinstance(r.json(), list):
+                        continue
+                    fetched_any = True
+                    chosen_base = base
                     for row in r.json():
                         rid = row.get("id") or ""
                         if not rid or rid.lower() in seen_repos:
                             continue
-                        author = rid.split("/")[0].lower() if "/" in rid else ""
-                        prio = 0 if author in TRUSTED_AUTHORS else 1
-                        raw_candidates.append((prio, rid))
+                        pick = _pick_best_gguf(row.get("siblings") or [], allow_subdirs=True)
+                        if not pick:
+                            continue
                         seen_repos.add(rid.lower())
-                    break
-            except Exception:
-                continue
+                        author = rid.split("/")[0] if "/" in rid else ""
+                        short_name = rid.split("/")[-1]
+                        short_name = re.sub(r"[-_]?GGUF$", "", short_name, flags=re.IGNORECASE)
+                        size_gb = _estimate_size_gb_from_name(short_name, pick["name"])
+                        mid = re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower()
+                        online_items.append(
+                            {
+                                "id": mid,
+                                "name": short_name,
+                                "author": author,
+                                "repo": rid,
+                                "file": pick["name"],
+                                "sizeGb": size_gb,
+                                "vramGb": round(size_gb + 0.85, 1),
+                                "estTps": _est_tps_from_gb(size_gb),
+                                "downloads": int(row.get("downloads") or 0),
+                                "source": "hf-mirror" if "hf-mirror" in base else "huggingface",
+                            }
+                        )
+                    if len(online_items) >= 12:
+                        break
+                except Exception:
+                    continue
+            if fetched_any:
+                break
 
-    # Prioritize inspecting trusted authors first before random fine-tunes
-    raw_candidates.sort(key=lambda x: x[0])
-    to_inspect = [rid for _, rid in raw_candidates[:8]]
+    # Pre-rank and enrich top 8 online hits with exact file sizes in parallel (fast, non-fatal)
+    online_items.sort(key=lambda it: _score_search_item(it, low_q, vram_total_gb), reverse=True)
+    top_enrich = online_items[:8]
+    if top_enrich:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {
+                pool.submit(_fetch_exact_size_gb, it["repo"], it["file"], chosen_base): it
+                for it in top_enrich
+            }
+            for fut, it in futs.items():
+                try:
+                    exact = fut.result(timeout=6.0)
+                    if exact and exact > 0:
+                        it["sizeGb"] = exact
+                        it["vramGb"] = round(exact + 0.85, 1)
+                        it["estTps"] = _est_tps_from_gb(exact)
+                except Exception:
+                    pass
 
-    if to_inspect:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            futs = [pool.submit(_inspect_repo_gguf, rid, mirror_id) for rid in to_inspect]
-            for fut in futs:
-                item = fut.result()
-                if item:
-                    results.append(item)
+    all_items = results + online_items
+    all_items.sort(key=lambda it: _score_search_item(it, low_q, vram_total_gb), reverse=True)
+    return all_items[:25]
 
-    results.sort(key=lambda it: _score_search_item(it, low_q, vram_total_gb), reverse=True)
-    return results[:12]
+
+def search_multimodal_models(
+    category: str, query: str, mirror_id: str = "modelscope"
+) -> list[dict[str, Any]]:
+    base_list = list(MODEL_CATALOG.get(category, []))
+    raw_q = (query or "").strip()
+    if not raw_q:
+        return base_list
+
+    q = _normalize_query(raw_q)
+    low_q = q.lower()
+    raw_low = raw_q.lower()
+    tokens = [t for t in re.split(r"[\s\-_/]+", low_q) if t]
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in base_list:
+        hay = f"{item['name']} {item.get('author', '')} {item['id']}".lower()
+        if low_q in hay or raw_low in hay or (tokens and all(t in hay for t in tokens)):
+            copy = dict(item)
+            copy["curated"] = True
+            results.append(copy)
+            seen.add(item["name"].lower())
+
+    pipeline_tags = {
+        "video": ["text-to-video", "image-to-video"],
+        "image": ["text-to-image"],
+        "audio": ["text-to-speech", "automatic-speech-recognition"],
+    }.get(category, [])
+
+    api_bases = (
+        ["https://huggingface.co", "https://hf-mirror.com"]
+        if mirror_id == "huggingface"
+        else ["https://hf-mirror.com", "https://huggingface.co"]
+    )
+
+    online: list[dict[str, Any]] = []
+    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+        for base in api_bases:
+            ok = False
+            for ptag in pipeline_tags:
+                try:
+                    r = client.get(
+                        f"{base}/api/models",
+                        params={
+                            "search": q,
+                            "pipeline_tag": ptag,
+                            "sort": "downloads",
+                            "direction": "-1",
+                            "limit": "15",
+                        },
+                        headers={"User-Agent": USER_AGENT},
+                    )
+                    if r.status_code != 200 or not isinstance(r.json(), list):
+                        continue
+                    ok = True
+                    for row in r.json():
+                        rid = row.get("id") or ""
+                        if not rid:
+                            continue
+                        short_name = rid.split("/")[-1]
+                        if short_name.lower() in seen:
+                            continue
+                        seen.add(short_name.lower())
+                        author = rid.split("/")[0] if "/" in rid else ""
+                        est_size = _estimate_size_gb_from_name(short_name)
+                        online.append(
+                            {
+                                "id": re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower(),
+                                "name": short_name,
+                                "author": author,
+                                "repo": rid,
+                                "vramGb": round(min(24.0, max(1.2, est_size + 1.0)), 1),
+                                "estMetric": "Phase 2",
+                                "downloads": int(row.get("downloads") or 0),
+                            }
+                        )
+                except Exception:
+                    continue
+            if ok:
+                break
+
+    online.sort(
+        key=lambda x: (
+            (100 if (x.get("author") or "").lower() in TRUSTED_AUTHORS else 0)
+            + math.log10(int(x.get("downloads") or 0) + 1) * 15.0
+        ),
+        reverse=True,
+    )
+    return (results + online)[:20]
 
 
 class DownloadManager:
@@ -456,7 +803,8 @@ class DownloadManager:
             else ["huggingface", "hf-mirror", "modelscope"]
         )
         urls = [build_download_url(m, repo, filename) for m in order]
-        dest = dest_dir / "gguf" / filename
+        local_name = Path(filename).name
+        dest = dest_dir / "gguf" / local_name
         t = threading.Thread(
             target=self._run_download, args=(model_id, urls, dest, cancel_evt), daemon=True
         )
@@ -464,10 +812,29 @@ class DownloadManager:
         return dict(task)
 
     def _cleanup_partials(self, dest: Path) -> None:
-        for p in dest.parent.glob(f"{dest.name}.part*"):
-            p.unlink(missing_ok=True)
-        Path(f"{dest}.downloading").unlink(missing_ok=True)
-        Path(f"{dest}.merging").unlink(missing_ok=True)
+        for _ in range(3):
+            leftovers = False
+            targets = list(dest.parent.glob(f"{dest.name}.part*")) + [
+                Path(f"{dest}.downloading"),
+                Path(f"{dest}.merging"),
+            ]
+            for p in targets:
+                try:
+                    if p.exists():
+                        p.unlink(missing_ok=True)
+                except OSError:
+                    leftovers = True
+            if not leftovers:
+                return
+            time.sleep(0.15)
+
+    def _update_progress(self, model_id: str, cancel_evt: threading.Event, **kwargs: Any) -> None:
+        if cancel_evt.is_set():
+            return
+        with self._lock:
+            t = self._tasks.get(model_id)
+            if t and t.get("status") == "downloading":
+                t.update(kwargs)
 
     def _run_download(
         self, model_id: str, urls: list[str], dest: Path, cancel_evt: threading.Event
@@ -500,19 +867,20 @@ class DownloadManager:
                     last_err = exc
                     continue
 
+            if cancel_evt.is_set():
+                raise InterruptedError("cancelled")
             if not url:
                 raise RuntimeError(f"所有镜像源均无法访问该文件: {last_err}")
 
             total_mb = round(total / (1024**2), 1) if total else 0.0
-            with self._lock:
-                if model_id in self._tasks:
-                    self._tasks[model_id].update({"totalMb": total_mb, "stage": "下载中…"})
+            self._update_progress(model_id, cancel_evt, totalMb=total_mb, stage="下载中…")
 
             if dest.exists() and total > 0 and dest.stat().st_size == total:
                 with self._lock:
-                    self._tasks[model_id].update(
-                        {"status": "done", "pct": 100, "downloadedMb": total_mb, "stage": "已完成"}
-                    )
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "done", "pct": 100, "downloadedMb": total_mb, "stage": "已完成"}
+                        )
                 return
 
             threads = 8 if supports_ranges and total > 16 * 1024 * 1024 else 1
@@ -534,14 +902,13 @@ class DownloadManager:
                         done_bytes[0] += len(buf)
                         pct = int(done_bytes[0] * 100 / total) if total else 0
                         speed = done_bytes[0] / max(time.time() - t0, 0.1) / (1024**2)
-                        with self._lock:
-                            self._tasks[model_id].update(
-                                {
-                                    "pct": pct,
-                                    "speedMb": round(speed, 2),
-                                    "downloadedMb": round(done_bytes[0] / (1024**2), 1),
-                                }
-                            )
+                        self._update_progress(
+                            model_id,
+                            cancel_evt,
+                            pct=pct,
+                            speedMb=round(speed, 2),
+                            downloadedMb=round(done_bytes[0] / (1024**2), 1),
+                        )
                 tmp.replace(dest)
             else:
                 chunk_size = total // threads
@@ -591,35 +958,42 @@ class DownloadManager:
                                         cur = done_bytes[0]
                                     pct = min(99, int(cur * 100 / total))
                                     speed = cur / max(time.time() - t0, 0.1) / (1024**2)
-                                    with self._lock:
-                                        if model_id in self._tasks:
-                                            self._tasks[model_id].update(
-                                                {
-                                                    "pct": pct,
-                                                    "speedMb": round(speed, 2),
-                                                    "downloadedMb": round(cur / (1024**2), 1),
-                                                }
-                                            )
+                                    self._update_progress(
+                                        model_id,
+                                        cancel_evt,
+                                        pct=pct,
+                                        speedMb=round(speed, 2),
+                                        downloadedMb=round(cur / (1024**2), 1),
+                                    )
                             if existing == expected:
                                 return
                         except InterruptedError:
                             raise
                         except Exception:
-                            if attempt == 5 or cancel_evt.is_set():
+                            if cancel_evt.is_set():
+                                raise InterruptedError("cancelled")
+                            if attempt == 5:
                                 raise
                             time.sleep(2 * (attempt + 1))
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
                     futs = [pool.submit(fetch_part, s, e) for s, e in ranges]
+                    first_err: BaseException | None = None
                     for fut in futs:
-                        fut.result()
+                        try:
+                            fut.result()
+                        except BaseException as exc:
+                            if first_err is None:
+                                first_err = exc
+                    if cancel_evt.is_set():
+                        raise InterruptedError("cancelled")
+                    if first_err is not None:
+                        raise first_err
 
                 if cancel_evt.is_set():
                     raise InterruptedError("cancelled")
 
-                with self._lock:
-                    if model_id in self._tasks:
-                        self._tasks[model_id].update({"stage": "合并文件中…", "speedMb": 0.0})
+                self._update_progress(model_id, cancel_evt, stage="合并文件中…", speedMb=0.0)
 
                 tmp_out = Path(f"{dest}.merging")
                 with open(tmp_out, "wb") as out_f:
@@ -653,11 +1027,19 @@ class DownloadManager:
             with self._lock:
                 if model_id in self._tasks:
                     self._tasks[model_id].update(
-                        {"status": "cancelled", "speedMb": 0.0, "stage": "已取消"}
+                        {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
                     )
         except Exception as exc:
-            with self._lock:
-                if model_id in self._tasks:
-                    self._tasks[model_id].update(
-                        {"status": "error", "speedMb": 0.0, "stage": "失败", "error": str(exc)}
-                    )
+            if cancel_evt.is_set():
+                self._cleanup_partials(dest)
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
+                        )
+            else:
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "error", "speedMb": 0.0, "stage": "失败", "error": str(exc)}
+                        )

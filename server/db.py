@@ -90,6 +90,10 @@ class StationDB:
                 "download_dir": DEFAULT_DOWNLOAD_DIR,
                 "ctx_size": "32768",
                 "thinking": "0",
+                "theme_mode": "light",
+                "theme_palette": "warm",
+                "theme_custom_bg": "#f3f7fb",
+                "theme_custom_accent": "#4f7fb8",
             }
             for k, v in defaults.items():
                 conn.execute(
@@ -124,6 +128,10 @@ class StationDB:
             "downloadDir": raw.get("download_dir", DEFAULT_DOWNLOAD_DIR),
             "ctxSize": int(raw.get("ctx_size", "32768")),
             "thinking": raw.get("thinking", "0") == "1",
+            "themeMode": raw.get("theme_mode", "light"),
+            "themePalette": raw.get("theme_palette", "warm"),
+            "themeCustomBg": raw.get("theme_custom_bg", "#f3f7fb"),
+            "themeCustomAccent": raw.get("theme_custom_accent", "#4f7fb8"),
         }
 
     def set_setting(self, key: str, value: str) -> None:

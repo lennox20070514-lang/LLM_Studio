@@ -147,14 +147,10 @@
             </div>
           </div>
 
-          <!-- Runtime Setup Banner (hidden when llama.cpp is already installed & idle) -->
+          <!-- Runtime Setup Banner (only shown when llama.cpp is missing and not yet downloading) -->
           <div class="card runtime-banner hidden" id="runtime-banner">
             <div class="runtime-banner-left">
               <span class="runtime-title" id="runtime-banner-title">未安装推理内核</span>
-              <div class="runtime-progress hidden" id="runtime-banner-progress">
-                <div class="dl-bar"><div class="dl-bar-fill" id="runtime-progress-fill"></div></div>
-                <span class="mono muted-text" id="runtime-progress-text">0%</span>
-              </div>
             </div>
             <div class="runtime-banner-actions" id="runtime-banner-actions">
               <select class="select-input mono" id="select-runtime-backend"></select>
@@ -282,7 +278,7 @@
           <!-- Inline New Key Drawer -->
           <div class="card new-key-drawer hidden" id="new-key-drawer">
             <div class="new-key-row">
-              <input type="text" id="input-key-name" class="text-input" placeholder="名称（如：本地 Harness、终端）" maxlength="32" />
+              <input type="text" id="input-key-name" class="text-input" placeholder="Key 名称" maxlength="32" />
               <button class="btn-primary" id="btn-confirm-new-key">生成</button>
               <button class="btn-ghost" id="btn-cancel-new-key">取消</button>
             </div>
@@ -355,9 +351,57 @@
           <div class="card settings-card">
             <div class="setting-row">
               <span class="setting-label">外观主题</span>
-              <div class="segmented" id="theme-segmented">
-                <button class="seg-btn" data-theme-val="light">浅色</button>
-                <button class="seg-btn" data-theme-val="dark">深色</button>
+              <div class="theme-controls-right">
+                <div class="segmented" id="theme-segmented">
+                  <button class="seg-btn" data-theme-val="light">浅色</button>
+                  <button class="seg-btn" data-theme-val="dark">深色</button>
+                </div>
+                <button class="btn-secondary btn-xs theme-custom-btn" id="btn-theme-custom" aria-expanded="false">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+                  <span>自定义</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Collapsible Personalized Palette Drawer -->
+            <div class="theme-custom-drawer hidden" id="theme-custom-drawer">
+              <div class="palette-grid" id="palette-grid">
+                <button class="palette-chip active" data-palette="warm">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#faf9f5 52%,#d97757 52%)"></span>
+                  <span>暖米</span>
+                </button>
+                <button class="palette-chip" data-palette="ice">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#f3f7fc 52%,#4c7eb8 52%)"></span>
+                  <span>淡蓝</span>
+                </button>
+                <button class="palette-chip" data-palette="mist">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#f5f6f8 52%,#4f5968 52%)"></span>
+                  <span>灰白</span>
+                </button>
+                <button class="palette-chip" data-palette="sage">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#f3f7f4 52%,#4a8268 52%)"></span>
+                  <span>雾绿</span>
+                </button>
+                <button class="palette-chip" data-palette="lavender">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#f6f4fb 52%,#7a64ab 52%)"></span>
+                  <span>浅紫</span>
+                </button>
+                <button class="palette-chip" data-palette="blush">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#faf4f6 52%,#b86b7d 52%)"></span>
+                  <span>淡粉</span>
+                </button>
+              </div>
+
+              <div class="custom-color-row">
+                <label class="color-picker-pill">
+                  <span>底色</span>
+                  <input type="color" id="input-custom-bg" value="#f3f7fc" />
+                </label>
+                <label class="color-picker-pill">
+                  <span>强调色</span>
+                  <input type="color" id="input-custom-accent" value="#4c7eb8" />
+                </label>
+                <button class="btn-ghost btn-xs" id="btn-reset-theme">恢复默认</button>
               </div>
             </div>
 
@@ -427,11 +471,23 @@
       </div>
 
       <div class="modal-custom-row">
-        <input type="text" id="input-model-search" class="text-input" placeholder="搜索模型（如 qwen、deepseek、gemma、coder 或 owner/repo）" />
+        <input type="text" id="input-model-search" class="text-input" placeholder="搜索模型" />
         <button class="btn-secondary" id="btn-model-search">搜索</button>
       </div>
 
       <div class="catalog-list" id="catalog-list"></div>
+    </div>
+  </div>
+
+  <!-- Minimal Confirmation Dialog -->
+  <div class="modal-backdrop hidden" id="confirm-modal">
+    <div class="modal-card confirm-modal-card" role="alertdialog" aria-modal="true">
+      <h3 class="confirm-title" id="confirm-title">确认操作</h3>
+      <p class="confirm-msg" id="confirm-msg"></p>
+      <div class="confirm-actions">
+        <button class="btn-ghost" id="btn-confirm-cancel">取消</button>
+        <button class="btn-primary" id="btn-confirm-ok">确认</button>
+      </div>
     </div>
   </div>
 

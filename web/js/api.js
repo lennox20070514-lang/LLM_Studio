@@ -182,5 +182,13 @@ export const api = {
       body: JSON.stringify({ downloadDir })
     });
     return res.snapshot;
+  },
+
+  async updateTheme(themePatch) {
+    const res = await request('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify(themePatch)
+    });
+    return res.snapshot;
   }
 };
