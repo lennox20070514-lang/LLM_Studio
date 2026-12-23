@@ -289,6 +289,12 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
 _MIRROR_LATENCY: dict[str, int | None] = {m["id"]: None for m in MIRROR_DEFS}
 _LATENCY_LOCK = threading.Lock()
 
+_SEARCH_CACHE: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+_SEARCH_CACHE_LOCK = threading.Lock()
+SEARCH_CACHE_TTL = 300.0
+SEARCH_CACHE_MAX = 24
+_NON_LLM_PIPELINES = {"text-to-image", "text-to-video", "image-to-video", "image-to-image"}
+
 
 def get_mirrors_with_latency() -> list[dict[str, Any]]:
     with _LATENCY_LOCK:
@@ -524,159 +530,256 @@ def _extract_repo_from_query(q: str) -> str | None:
     return f"{parts[0]}/{parts[1]}" if len(parts) == 2 else None
 
 
-def search_gguf_models(
-    query: str, mirror_id: str = "modelscope", vram_total_gb: float = 12.0
+def _extract_next_link(resp: httpx.Response, base: str) -> str | None:
+    lnk = resp.headers.get("link") or ""
+    m = re.search(r'<([^>]+)>;\s*rel="next"', lnk)
+    if not m:
+        return None
+    nxt = m.group(1)
+    # Keep cursor pagination pinned to the selected mirror host
+    return re.sub(r"^https?://[^/]+", base.rstrip("/"), nxt)
+
+
+def _make_unique_id(short_name: str, author: str, used_ids: set[str]) -> str:
+    base_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).strip("-").lower() or "model"
+    if base_id not in used_ids:
+        used_ids.add(base_id)
+        return base_id
+    auth_slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", author or "repo").strip("-").lower()
+    cand = f"{auth_slug}--{base_id}"
+    idx = 2
+    while cand in used_ids:
+        cand = f"{auth_slug}--{base_id}-{idx}"
+        idx += 1
+    used_ids.add(cand)
+    return cand
+
+
+def _parse_llm_rows(
+    rows: list[dict[str, Any]],
+    seen_repos: set[str],
+    used_ids: set[str],
+    base: str,
 ) -> list[dict[str, Any]]:
-    raw_q = (query or "").strip()
-    if not raw_q:
-        return list(MODEL_CATALOG["llm"])
-
-    # Direct owner/repo or URL lookup
-    direct_repo = _extract_repo_from_query(raw_q)
-    if direct_repo:
-        res = _inspect_repo_gguf(direct_repo, mirror_id)
-        return [res] if res else []
-
-    q = _normalize_query(raw_q)
-    low_q = q.lower()
-    raw_low = raw_q.lower()
-    results: list[dict[str, Any]] = []
-    seen_repos: set[str] = set()
-
-    # 1. Local curated catalog matches
-    tokens = [t for t in re.split(r"[\s\-_/]+", low_q) if t]
-    for item in MODEL_CATALOG["llm"]:
-        hay = f"{item['name']} {item['repo']} {item['id']}".lower()
-        if low_q in hay or raw_low in hay or (tokens and all(t in hay for t in tokens)):
-            copy = dict(item)
-            copy["author"] = item["repo"].split("/")[0]
-            copy["curated"] = True
-            results.append(copy)
-            seen_repos.add(item["repo"].lower())
-
-    # 2. Fast single-shot online search with full=true (returns siblings + downloads)
-    api_bases = (
-        ["https://huggingface.co", "https://hf-mirror.com"]
-        if mirror_id == "huggingface"
-        else ["https://hf-mirror.com", "https://huggingface.co"]
-    )
-
-    queries_to_try = [q]
-    # Also try spacing letter-digit transitions like "llama3" -> "llama 3" or "gemma3" -> "gemma 3"
-    spaced = re.sub(r"([a-zA-Z])(\d)", r"\1 \2", q)
-    if spaced.lower() != low_q:
-        queries_to_try.append(spaced)
-
-    chosen_base = api_bases[0]
-    online_items: list[dict[str, Any]] = []
-
-    with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-        for base in api_bases:
-            fetched_any = False
-            for q_variant in queries_to_try:
-                try:
-                    r = client.get(
-                        f"{base}/api/models",
-                        params={
-                            "search": q_variant,
-                            "filter": "gguf",
-                            "sort": "downloads",
-                            "direction": "-1",
-                            "limit": "40",
-                            "full": "true",
-                        },
-                        headers={"User-Agent": USER_AGENT},
-                    )
-                    if r.status_code != 200 or not isinstance(r.json(), list):
-                        continue
-                    fetched_any = True
-                    chosen_base = base
-                    for row in r.json():
-                        rid = row.get("id") or ""
-                        if not rid or rid.lower() in seen_repos:
-                            continue
-                        pick = _pick_best_gguf(row.get("siblings") or [], allow_subdirs=True)
-                        if not pick:
-                            continue
-                        seen_repos.add(rid.lower())
-                        author = rid.split("/")[0] if "/" in rid else ""
-                        short_name = rid.split("/")[-1]
-                        short_name = re.sub(r"[-_]?GGUF$", "", short_name, flags=re.IGNORECASE)
-                        size_gb = _estimate_size_gb_from_name(short_name, pick["name"])
-                        mid = re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower()
-                        online_items.append(
-                            {
-                                "id": mid,
-                                "name": short_name,
-                                "author": author,
-                                "repo": rid,
-                                "file": pick["name"],
-                                "sizeGb": size_gb,
-                                "vramGb": round(size_gb + 0.85, 1),
-                                "estTps": _est_tps_from_gb(size_gb),
-                                "downloads": int(row.get("downloads") or 0),
-                                "source": "hf-mirror" if "hf-mirror" in base else "huggingface",
-                            }
-                        )
-                    if len(online_items) >= 12:
-                        break
-                except Exception:
-                    continue
-            if fetched_any:
-                break
-
-    # Pre-rank and enrich top 8 online hits with exact file sizes in parallel (fast, non-fatal)
-    online_items.sort(key=lambda it: _score_search_item(it, low_q, vram_total_gb), reverse=True)
-    top_enrich = online_items[:8]
-    if top_enrich:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            futs = {
-                pool.submit(_fetch_exact_size_gb, it["repo"], it["file"], chosen_base): it
-                for it in top_enrich
+    out: list[dict[str, Any]] = []
+    source = "hf-mirror" if "hf-mirror" in base else "huggingface"
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("id") or ""
+        if not rid or rid.lower() in seen_repos:
+            continue
+        ptag = (row.get("pipeline_tag") or "").lower()
+        if ptag in _NON_LLM_PIPELINES:
+            continue
+        pick = _pick_best_gguf(row.get("siblings") or [], allow_subdirs=True)
+        if not pick:
+            continue
+        seen_repos.add(rid.lower())
+        author = rid.split("/")[0] if "/" in rid else ""
+        short_name = rid.split("/")[-1]
+        short_name = re.sub(r"[-_]?GGUF$", "", short_name, flags=re.IGNORECASE)
+        size_gb = _estimate_size_gb_from_name(short_name, pick["name"])
+        mid = _make_unique_id(short_name, author, used_ids)
+        out.append(
+            {
+                "id": mid,
+                "name": short_name,
+                "author": author,
+                "repo": rid,
+                "file": pick["name"],
+                "sizeGb": size_gb,
+                "vramGb": round(size_gb + 0.85, 1),
+                "estTps": _est_tps_from_gb(size_gb),
+                "downloads": int(row.get("downloads") or 0),
+                "source": source,
             }
-            for fut, it in futs.items():
-                try:
-                    exact = fut.result(timeout=6.0)
-                    if exact and exact > 0:
-                        it["sizeGb"] = exact
-                        it["vramGb"] = round(exact + 0.85, 1)
-                        it["estTps"] = _est_tps_from_gb(exact)
-                except Exception:
-                    pass
-
-    all_items = results + online_items
-    all_items.sort(key=lambda it: _score_search_item(it, low_q, vram_total_gb), reverse=True)
-    return all_items[:25]
+        )
+    return out
 
 
-def search_multimodal_models(
-    category: str, query: str, mirror_id: str = "modelscope"
+def _parse_multimodal_rows(
+    rows: list[dict[str, Any]],
+    seen_repos: set[str],
+    used_ids: set[str],
 ) -> list[dict[str, Any]]:
-    base_list = list(MODEL_CATALOG.get(category, []))
-    raw_q = (query or "").strip()
-    if not raw_q:
-        return base_list
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("id") or ""
+        if not rid or rid.lower() in seen_repos:
+            continue
+        seen_repos.add(rid.lower())
+        short_name = rid.split("/")[-1]
+        author = rid.split("/")[0] if "/" in rid else ""
+        est_size = _estimate_size_gb_from_name(short_name)
+        mid = _make_unique_id(short_name, author, used_ids)
+        out.append(
+            {
+                "id": mid,
+                "name": short_name,
+                "author": author,
+                "repo": rid,
+                "vramGb": round(min(24.0, max(1.2, est_size + 1.0)), 1),
+                "estMetric": "Phase 2",
+                "downloads": int(row.get("downloads") or 0),
+            }
+        )
+    return out
 
-    q = _normalize_query(raw_q)
-    low_q = q.lower()
-    raw_low = raw_q.lower()
-    tokens = [t for t in re.split(r"[\s\-_/]+", low_q) if t]
 
-    results: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in base_list:
-        hay = f"{item['name']} {item.get('author', '')} {item['id']}".lower()
-        if low_q in hay or raw_low in hay or (tokens and all(t in hay for t in tokens)):
-            copy = dict(item)
-            copy["curated"] = True
-            results.append(copy)
-            seen.add(item["name"].lower())
+def _enrich_page_sizes(items: list[dict[str, Any]], base: str, enriched: set[str]) -> None:
+    targets = [
+        it
+        for it in items
+        if not it.get("curated")
+        and it.get("repo")
+        and it.get("file")
+        and "/" not in it["file"]
+        and it["repo"] not in enriched
+    ][:8]
+    if not targets:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {
+            pool.submit(_fetch_exact_size_gb, it["repo"], it["file"], base): it
+            for it in targets
+        }
+        for fut, it in futs.items():
+            enriched.add(it["repo"])
+            try:
+                exact = fut.result(timeout=4.5)
+                if exact and exact > 0:
+                    it["sizeGb"] = exact
+                    it["vramGb"] = round(exact + 0.85, 1)
+                    it["estTps"] = _est_tps_from_gb(exact)
+            except Exception:
+                pass
+
+
+def _build_initial_urls(category: str, q: str, base: str) -> list[tuple[str, dict[str, str] | None]]:
+    if category == "llm":
+        params: dict[str, str] = {
+            "filter": "gguf",
+            "sort": "downloads",
+            "direction": "-1",
+            "limit": "40",
+            "full": "true",
+        }
+        if q:
+            params["search"] = q
+        urls: list[tuple[str, dict[str, str] | None]] = [(f"{base}/api/models", params)]
+        if q:
+            spaced = re.sub(r"([a-zA-Z])(\d)", r"\1 \2", q)
+            if spaced.lower() != q.lower():
+                p2 = dict(params)
+                p2["search"] = spaced
+                urls.append((f"{base}/api/models", p2))
+        return urls
 
     pipeline_tags = {
         "video": ["text-to-video", "image-to-video"],
         "image": ["text-to-image"],
         "audio": ["text-to-speech", "automatic-speech-recognition"],
     }.get(category, [])
+    urls = []
+    for ptag in pipeline_tags:
+        p = {
+            "pipeline_tag": ptag,
+            "sort": "downloads",
+            "direction": "-1",
+            "limit": "25",
+        }
+        if q:
+            p["search"] = q
+        urls.append((f"{base}/api/models", p))
+    return urls
+
+
+def _advance_session(session: dict[str, Any], target_count: int, max_hops: int = 2) -> None:
+    category = session["category"]
+    low_q = session["low_q"]
+    vram_gb = session["vram_gb"]
+    api_bases = session["api_bases"]
+
+    hops = 0
+    with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+        while len(session["items"]) < target_count and session["queue"] and hops < max_hops:
+            url, params = session["queue"].pop(0)
+            hops += 1
+            resp = None
+            used_base = session["chosen_base"]
+
+            # If this is a first-hop template request, allow failover across api_bases
+            bases_to_try = [used_base] if params is None else api_bases
+            last_err = None
+            for cand_base in bases_to_try:
+                req_url = re.sub(r"^https?://[^/]+", cand_base.rstrip("/"), url) if params is not None else url
+                try:
+                    r = client.get(req_url, params=params, headers={"User-Agent": USER_AGENT})
+                    if r.status_code == 200 and isinstance(r.json(), list):
+                        resp = r
+                        used_base = cand_base
+                        session["chosen_base"] = cand_base
+                        break
+                    last_err = f"HTTP {r.status_code}"
+                except Exception as exc:
+                    last_err = str(exc)
+                    continue
+
+            if resp is None:
+                session["last_error"] = last_err
+                continue
+
+            session["last_error"] = None
+            rows = resp.json()
+            if category == "llm":
+                batch = _parse_llm_rows(rows, session["seen_repos"], session["used_ids"], used_base)
+                batch.sort(key=lambda it: _score_search_item(it, low_q, vram_gb), reverse=True)
+            else:
+                batch = _parse_multimodal_rows(rows, session["seen_repos"], session["used_ids"])
+                batch.sort(
+                    key=lambda x: (
+                        (100 if (x.get("author") or "").lower() in TRUSTED_AUTHORS else 0)
+                        + math.log10(int(x.get("downloads") or 0) + 1) * 15.0
+                    ),
+                    reverse=True,
+                )
+
+            session["items"].extend(batch)
+            nxt = _extract_next_link(resp, used_base)
+            if nxt:
+                session["queue"].append((nxt, None))
+
+
+def _create_search_session(
+    category: str,
+    raw_q: str,
+    mirror_id: str,
+    vram_total_gb: float,
+) -> dict[str, Any]:
+    q = _normalize_query(raw_q)
+    low_q = q.lower()
+    raw_low = raw_q.lower()
+    tokens = [t for t in re.split(r"[\s\-_/]+", low_q) if t]
+
+    curated: list[dict[str, Any]] = []
+    seen_repos: set[str] = set()
+    used_ids: set[str] = set()
+
+    for item in MODEL_CATALOG.get(category, []):
+        hay = f"{item['name']} {item.get('repo', '')} {item.get('author', '')} {item['id']}".lower()
+        if not q or low_q in hay or raw_low in hay or (tokens and all(t in hay for t in tokens)):
+            copy = dict(item)
+            if "repo" in copy and not copy.get("author"):
+                copy["author"] = copy["repo"].split("/")[0]
+            copy["curated"] = True
+            used_ids.add(copy["id"])
+            if copy.get("repo"):
+                seen_repos.add(copy["repo"].lower())
+            seen_repos.add(copy["name"].lower())
+            curated.append(copy)
 
     api_bases = (
         ["https://huggingface.co", "https://hf-mirror.com"]
@@ -684,60 +787,120 @@ def search_multimodal_models(
         else ["https://hf-mirror.com", "https://huggingface.co"]
     )
 
-    online: list[dict[str, Any]] = []
-    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-        for base in api_bases:
-            ok = False
-            for ptag in pipeline_tags:
-                try:
-                    r = client.get(
-                        f"{base}/api/models",
-                        params={
-                            "search": q,
-                            "pipeline_tag": ptag,
-                            "sort": "downloads",
-                            "direction": "-1",
-                            "limit": "15",
-                        },
-                        headers={"User-Agent": USER_AGENT},
-                    )
-                    if r.status_code != 200 or not isinstance(r.json(), list):
-                        continue
-                    ok = True
-                    for row in r.json():
-                        rid = row.get("id") or ""
-                        if not rid:
-                            continue
-                        short_name = rid.split("/")[-1]
-                        if short_name.lower() in seen:
-                            continue
-                        seen.add(short_name.lower())
-                        author = rid.split("/")[0] if "/" in rid else ""
-                        est_size = _estimate_size_gb_from_name(short_name)
-                        online.append(
-                            {
-                                "id": re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower(),
-                                "name": short_name,
-                                "author": author,
-                                "repo": rid,
-                                "vramGb": round(min(24.0, max(1.2, est_size + 1.0)), 1),
-                                "estMetric": "Phase 2",
-                                "downloads": int(row.get("downloads") or 0),
-                            }
-                        )
-                except Exception:
-                    continue
-            if ok:
-                break
+    return {
+        "ts": time.time(),
+        "category": category,
+        "q": q,
+        "low_q": low_q,
+        "vram_gb": vram_total_gb,
+        "api_bases": api_bases,
+        "chosen_base": api_bases[0],
+        "items": curated,
+        "curated_count": len(curated),
+        "seen_repos": seen_repos,
+        "used_ids": used_ids,
+        "enriched": set(),
+        "queue": _build_initial_urls(category, q, api_bases[0]),
+        "last_error": None,
+        "lock": threading.Lock(),
+    }
 
-    online.sort(
-        key=lambda x: (
-            (100 if (x.get("author") or "").lower() in TRUSTED_AUTHORS else 0)
-            + math.log10(int(x.get("downloads") or 0) + 1) * 15.0
-        ),
-        reverse=True,
-    )
-    return (results + online)[:20]
+
+def search_models_paginated(
+    category: str = "llm",
+    query: str = "",
+    mirror_id: str = "modelscope",
+    vram_total_gb: float = 12.0,
+    offset: int = 0,
+    limit: int = 15,
+) -> dict[str, Any]:
+    cat = category if category in MODEL_CATALOG else "llm"
+    raw_q = (query or "").strip()
+    offset = max(0, int(offset))
+    limit = max(1, min(50, int(limit)))
+
+    # Direct owner/repo or URL lookup for LLM
+    if cat == "llm" and raw_q:
+        direct_repo = _extract_repo_from_query(raw_q)
+        if direct_repo:
+            if offset > 0:
+                return {"items": [], "offset": offset, "limit": limit, "nextOffset": offset, "hasMore": False, "totalLoaded": 0, "error": None}
+            res = _inspect_repo_gguf(direct_repo, mirror_id)
+            items = [res] if res else []
+            return {
+                "items": items,
+                "offset": 0,
+                "limit": limit,
+                "nextOffset": len(items),
+                "hasMore": False,
+                "totalLoaded": len(items),
+                "error": None,
+            }
+
+    norm_q = _normalize_query(raw_q).lower()
+    cache_key = (cat, norm_q, mirror_id, round(vram_total_gb))
+    now = time.time()
+
+    with _SEARCH_CACHE_LOCK:
+        # Evict expired or excess entries
+        if len(_SEARCH_CACHE) >= SEARCH_CACHE_MAX:
+            expired = [k for k, v in _SEARCH_CACHE.items() if now - v["ts"] > SEARCH_CACHE_TTL]
+            for k in expired:
+                _SEARCH_CACHE.pop(k, None)
+            if len(_SEARCH_CACHE) >= SEARCH_CACHE_MAX:
+                oldest = min(_SEARCH_CACHE.items(), key=lambda kv: kv[1]["ts"])[0]
+                _SEARCH_CACHE.pop(oldest, None)
+
+        session = _SEARCH_CACHE.get(cache_key)
+        if session is None or (now - session["ts"] > SEARCH_CACHE_TTL):
+            session = _create_search_session(cat, raw_q, mirror_id, vram_total_gb)
+            _SEARCH_CACHE[cache_key] = session
+        else:
+            session["ts"] = now
+
+    with session["lock"]:
+        need = offset + limit
+        # On active search first page, always pull at least one online batch even if curated has matches
+        if offset == 0 and raw_q and len(session["items"]) == session["curated_count"] and session["queue"]:
+            _advance_session(session, max(need, session["curated_count"] + limit), max_hops=2)
+            # Re-rank curated + first online batch cleanly for best initial relevance
+            if cat == "llm":
+                session["items"].sort(
+                    key=lambda it: _score_search_item(it, session["low_q"], vram_total_gb),
+                    reverse=True,
+                )
+        elif len(session["items"]) < need and session["queue"]:
+            _advance_session(session, need, max_hops=2)
+
+        page_items = session["items"][offset : offset + limit]
+        if cat == "llm" and page_items:
+            _enrich_page_sizes(page_items, session["chosen_base"], session["enriched"])
+
+        next_offset = offset + len(page_items)
+        has_more = (next_offset < len(session["items"])) or bool(session["queue"])
+        return {
+            "items": page_items,
+            "offset": offset,
+            "limit": limit,
+            "nextOffset": next_offset,
+            "hasMore": has_more,
+            "totalLoaded": len(session["items"]),
+            "error": session.get("last_error"),
+        }
+
+
+def search_gguf_models(
+    query: str, mirror_id: str = "modelscope", vram_total_gb: float = 12.0
+) -> list[dict[str, Any]]:
+    res = search_models_paginated("llm", query, mirror_id, vram_total_gb, offset=0, limit=25)
+    return res["items"]
+
+
+def search_multimodal_models(
+    category: str, query: str, mirror_id: str = "modelscope"
+) -> list[dict[str, Any]]:
+    res = search_models_paginated(category, query, mirror_id, 12.0, offset=0, limit=20)
+    return res["items"]
 
 
 class DownloadManager:

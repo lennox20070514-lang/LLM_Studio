@@ -29,8 +29,7 @@ from server.downloader import (
     get_mirrors_with_latency,
     probe_all_mirrors,
     probe_mirrors_async,
-    search_gguf_models,
-    search_multimodal_models,
+    search_models_paginated,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
 from server.paths import GATEWAY_LOG, WEB_DIR
@@ -405,18 +404,18 @@ class DownloadReq(BaseModel):
 
 
 @app.get("/api/models/search")
-async def api_search_models(q: str = "", category: str = "llm"):
+async def api_search_models(q: str = "", category: str = "llm", offset: int = 0, limit: int = 15):
     settings = db.get_settings()
-    if category != "llm":
-        items = await asyncio.to_thread(
-            search_multimodal_models, category, q, settings["activeMirror"]
-        )
-        return {"items": items}
-    hw = get_gpu_live()
-    items = await asyncio.to_thread(
-        search_gguf_models, q, settings["activeMirror"], hw["vramTotalGb"]
+    hw = get_hardware_snapshot()
+    return await asyncio.to_thread(
+        search_models_paginated,
+        category,
+        q,
+        settings["activeMirror"],
+        hw["vramTotalGb"],
+        offset,
+        limit,
     )
-    return {"items": items}
 
 
 @app.post("/api/mirrors/ping")

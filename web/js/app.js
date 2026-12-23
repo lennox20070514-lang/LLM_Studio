@@ -19,7 +19,10 @@ let editingKeyId = null;
 let ctxDrawerOpen = false;
 let draftCtxK = 32;
 let searchResults = null;
+let searchHasMore = true;
+let searchNextOffset = 0;
 let isSearching = false;
+let isLoadingMore = false;
 let searchTimer = null;
 let searchSeq = 0;
 let isPingingMirrors = false;
@@ -880,14 +883,21 @@ function renderSettingsView() {
 }
 
 function openAddModal(category) {
+  clearTimeout(searchTimer);
+  searchSeq++;
   activeCategory = category;
   searchResults = null;
+  const curated = (snap.catalog && snap.catalog[category]) || [];
+  searchNextOffset = curated.length;
+  searchHasMore = true;
   isSearching = false;
+  isLoadingMore = false;
   const mirror = snap.mirrors.find((m) => m.id === snap.activeMirror);
   $('#modal-title').textContent = `添加${CATEGORY_LABEL[category]}模型`;
   $('#modal-mirror-badge').textContent = mirror ? mirror.name : 'ModelScope';
   $('#input-model-search').value = '';
   renderCatalog();
+  $('#catalog-list').scrollTop = 0;
   $('#add-modal').classList.remove('hidden');
   setTimeout(() => $('#input-model-search').focus(), 40);
 }
@@ -896,6 +906,7 @@ function closeAddModal() {
   clearTimeout(searchTimer);
   searchSeq++;
   isSearching = false;
+  isLoadingMore = false;
   $('#add-modal').classList.add('hidden');
 }
 
@@ -907,12 +918,14 @@ function getDisplayedCatalog() {
     (item) =>
       item.name.toLowerCase().includes(q) ||
       (item.repo && item.repo.toLowerCase().includes(q)) ||
+      (item.author && item.author.toLowerCase().includes(q)) ||
       item.id.toLowerCase().includes(q)
   );
 }
 
 function renderCatalog() {
   const list = $('#catalog-list');
+  const prevScroll = list.scrollTop;
   list.innerHTML = '';
 
   if (isSearching) {
@@ -926,7 +939,9 @@ function renderCatalog() {
     return;
   }
 
-  items.forEach((item) => {
+  const qNow = ($('#input-model-search')?.value || '').trim();
+  const frag = document.createDocumentFragment();
+  items.forEach((item, idx) => {
     const installed = snap.models.some((m) => m.id === item.id);
     const dlTask = snap.downloads && snap.downloads[item.id];
     const isDownloading = dlTask && dlTask.status === 'downloading';
@@ -950,11 +965,34 @@ function renderCatalog() {
           ? `<span class="badge mono">下载中</span>`
           : installed
           ? `<span class="badge">已下载</span>`
-          : `<button class="btn-primary btn-xs" data-download-id="${item.id}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
+          : `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
       }
     `;
-    list.appendChild(row);
+    frag.appendChild(row);
   });
+
+  // Footer: infinite scroll loader / trigger / end marker
+  const canLoadMore = searchHasMore && (searchResults !== null || !qNow);
+  if (isLoadingMore) {
+    const foot = document.createElement('div');
+    foot.className = 'catalog-footer muted-text';
+    foot.textContent = '正在加载更多…';
+    frag.appendChild(foot);
+  } else if (canLoadMore) {
+    const moreBtn = document.createElement('button');
+    moreBtn.className = 'catalog-load-more';
+    moreBtn.id = 'btn-load-more';
+    moreBtn.textContent = '加载更多';
+    frag.appendChild(moreBtn);
+  } else if (searchResults !== null) {
+    const endFoot = document.createElement('div');
+    endFoot.className = 'catalog-footer muted-text';
+    endFoot.textContent = '已加载全部';
+    frag.appendChild(endFoot);
+  }
+
+  list.appendChild(frag);
+  list.scrollTop = prevScroll;
 }
 
 function renderAll() {
@@ -1162,10 +1200,65 @@ function bindEvents() {
     if (btn) handleModelAction(btn.dataset.action, btn.dataset.id);
   });
 
+  const loadMoreModels = async () => {
+    const q = $('#input-model-search').value.trim();
+    if (isSearching || isLoadingMore || !searchHasMore) return;
+    if (searchResults === null && q) return;
+
+    const mySeq = searchSeq;
+    if (searchResults === null) {
+      const curated = ((snap.catalog && snap.catalog[activeCategory]) || []).slice();
+      searchResults = curated;
+      searchNextOffset = curated.length;
+    }
+
+    isLoadingMore = true;
+    renderCatalog();
+    try {
+      const res = await api.searchModels(q, activeCategory, searchNextOffset, 15);
+      if (mySeq !== searchSeq) return;
+      const incoming = res.items || [];
+      const existingKeys = new Set(
+        searchResults.map((x) => (x.repo ? x.repo.toLowerCase() : x.id))
+      );
+      incoming.forEach((it) => {
+        const k = it.repo ? it.repo.toLowerCase() : it.id;
+        if (!existingKeys.has(k)) {
+          existingKeys.add(k);
+          searchResults.push(it);
+        }
+      });
+      searchNextOffset = typeof res.nextOffset === 'number' ? res.nextOffset : searchResults.length;
+      searchHasMore = Boolean(res.hasMore) && (incoming.length > 0 || searchNextOffset > searchResults.length);
+      if (res.error && !incoming.length) {
+        showToast(`加载更多失败：${res.error}`);
+      }
+    } catch (err) {
+      if (mySeq !== searchSeq) return;
+      showToast(err.message);
+    } finally {
+      if (mySeq === searchSeq) {
+        isLoadingMore = false;
+        renderCatalog();
+      }
+    }
+  };
+
+  $('#catalog-list').addEventListener('scroll', () => {
+    const el = $('#catalog-list');
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) {
+      loadMoreModels();
+    }
+  });
+
   $('#catalog-list').addEventListener('click', async (e) => {
-    const btn = e.target.closest('button[data-download-id]');
+    if (e.target.closest('#btn-load-more')) {
+      loadMoreModels();
+      return;
+    }
+    const btn = e.target.closest('button[data-download-idx]');
     if (!btn) return;
-    const item = getDisplayedCatalog().find((x) => x.id === btn.dataset.downloadId);
+    const item = getDisplayedCatalog()[Number(btn.dataset.downloadIdx)];
     if (!item) return;
     try {
       const res = await api.downloadModel(activeCategory, item);
@@ -1181,44 +1274,65 @@ function bindEvents() {
     clearTimeout(searchTimer);
     const q = $('#input-model-search').value.trim();
     if (!q) {
+      searchSeq++;
+      const curated = (snap.catalog && snap.catalog[activeCategory]) || [];
       searchResults = null;
+      searchNextOffset = curated.length;
+      searchHasMore = true;
       isSearching = false;
+      isLoadingMore = false;
       renderCatalog();
+      $('#catalog-list').scrollTop = 0;
       return;
     }
     const mySeq = ++searchSeq;
     isSearching = true;
+    isLoadingMore = false;
     renderCatalog();
     try {
-      const res = await api.searchModels(q, activeCategory);
+      const res = await api.searchModels(q, activeCategory, 0, 15);
       if (mySeq !== searchSeq) return;
       searchResults = res.items || [];
+      searchNextOffset = typeof res.nextOffset === 'number' ? res.nextOffset : searchResults.length;
+      searchHasMore = Boolean(res.hasMore);
+      if (res.error && !searchResults.length && !silent) {
+        showToast(`在线搜索受限：${res.error}`);
+      }
     } catch (err) {
       if (mySeq !== searchSeq) return;
       if (!silent) showToast(err.message);
       searchResults = [];
+      searchHasMore = false;
     } finally {
       if (mySeq === searchSeq) {
         isSearching = false;
         renderCatalog();
+        $('#catalog-list').scrollTop = 0;
       }
     }
   };
 
   $('#input-model-search').addEventListener('input', () => {
     clearTimeout(searchTimer);
+    searchSeq++;
+    isLoadingMore = false;
     const q = $('#input-model-search').value.trim();
     if (!q) {
-      searchSeq++;
+      const curated = (snap.catalog && snap.catalog[activeCategory]) || [];
       searchResults = null;
+      searchNextOffset = curated.length;
+      searchHasMore = true;
       isSearching = false;
       renderCatalog();
+      $('#catalog-list').scrollTop = 0;
       return;
     }
     searchResults = null;
+    searchHasMore = false;
     renderCatalog();
-    if (q.length >= 2) {
-      searchTimer = setTimeout(() => runOnlineSearch(true), 420);
+    const hasCjk = /[\u4e00-\u9fff]/.test(q);
+    if (q.length >= 2 || hasCjk) {
+      searchTimer = setTimeout(() => runOnlineSearch(true), 380);
     }
   });
   $('#input-model-search').addEventListener('keydown', (e) => {

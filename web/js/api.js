@@ -115,8 +115,13 @@ export const api = {
     return request('/api/update/apply', { method: 'POST' });
   },
 
-  searchModels(q, category) {
-    const params = new URLSearchParams({ q: q || '', category: category || 'llm' });
+  searchModels(q, category, offset = 0, limit = 15) {
+    const params = new URLSearchParams({
+      q: q || '',
+      category: category || 'llm',
+      offset: String(offset),
+      limit: String(limit)
+    });
     return request(`/api/models/search?${params.toString()}`);
   },
 

@@ -334,13 +334,20 @@ html, body {
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 9px;
-  background: var(--accent-soft);
-  color: var(--accent);
   display: grid;
   place-items: center;
+  flex-shrink: 0;
+}
+
+.brand-icon {
+  width: 32px;
+  height: 32px;
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 2px rgba(26, 25, 24, 0.14));
 }
 
 .brand-text {
@@ -2279,6 +2286,32 @@ button:disabled {
 .catalog-empty {
   padding: 28px 12px;
   text-align: center;
+}
+
+.catalog-footer {
+  padding: 10px 12px 6px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.catalog-load-more {
+  margin: 4px auto 2px;
+  height: 30px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-page);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.catalog-load-more:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .catalog-item {
