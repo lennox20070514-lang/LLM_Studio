@@ -32,8 +32,12 @@ let themeDrawerOpen = false;
 let chatDrawerOpen = false;
 let chatMode = 'text';
 let chatImgSize = '1024x1024';
+let chatVidFrames = 17;
+let chatAudSid = 0;
 let chatMessages = [];
 let chatImageEntries = [];
+let chatVideoEntries = [];
+let chatAudioEntries = [];
 let chatStreaming = false;
 let chatAbort = null;
 let chatLastTps = null;
@@ -527,15 +531,19 @@ function renderCtxSlider() {
 function renderRuntimeBanner() {
   const rt = snap.runtime;
   const sd = snap.sdRuntime;
+  const aud = snap.audioRuntime;
   const banner = $('#runtime-banner');
   if (!rt || !banner) return;
 
   const isLlmInstalling = rt.status === 'installing';
   const isSdInstalling = Boolean(sd && sd.status === 'installing');
+  const isAudInstalling = Boolean(aud && aud.status === 'installing');
 
   const showLlmBanner = activeCategory === 'llm' && !rt.installed && !isLlmInstalling;
-  const showSdBanner = activeCategory === 'image' && sd && !sd.installed && !isSdInstalling;
-  const showBanner = showLlmBanner || showSdBanner;
+  const showImgBanner = activeCategory === 'image' && sd && !sd.installed && !isSdInstalling;
+  const showVidBanner = activeCategory === 'video' && sd && !sd.installed && !isSdInstalling;
+  const showAudBanner = activeCategory === 'audio' && aud && !aud.installed && !isAudInstalling;
+  const showBanner = showLlmBanner || showImgBanner || showVidBanner || showAudBanner;
   banner.classList.toggle('hidden', !showBanner);
 
   const populateSelect = (sel, info, installing) => {
@@ -556,14 +564,24 @@ function renderRuntimeBanner() {
     sel.disabled = installing;
   };
 
-  if (showSdBanner && sd) {
+  if (showImgBanner && sd) {
     populateSelect($('#select-runtime-backend'), sd, isSdInstalling);
-    $('#runtime-banner-title').textContent = `未检测到图像内核 · 推荐 ${sd.recommendedLabel || sd.recommended}`;
+    $('#runtime-banner-title').textContent = `未检测到图像内核 (sd.cpp) · 推荐 ${sd.recommendedLabel || sd.recommended}`;
     $('#btn-install-runtime').textContent = '一键安装';
     $('#btn-install-runtime').dataset.rtKind = 'sd';
+  } else if (showVidBanner && sd) {
+    populateSelect($('#select-runtime-backend'), sd, isSdInstalling);
+    $('#runtime-banner-title').textContent = `未检测到视频内核 (sd.cpp) · 推荐 ${sd.recommendedLabel || sd.recommended}`;
+    $('#btn-install-runtime').textContent = '一键安装';
+    $('#btn-install-runtime').dataset.rtKind = 'sd';
+  } else if (showAudBanner && aud) {
+    populateSelect($('#select-runtime-backend'), aud, isAudInstalling);
+    $('#runtime-banner-title').textContent = '未检测到语音内核 (sherpa-onnx · 约 47 MB)';
+    $('#btn-install-runtime').textContent = '一键安装';
+    $('#btn-install-runtime').dataset.rtKind = 'audio';
   } else if (showLlmBanner) {
     populateSelect($('#select-runtime-backend'), rt, isLlmInstalling);
-    $('#runtime-banner-title').textContent = `未检测到推理内核 · 推荐 ${rt.recommendedLabel || rt.recommended}`;
+    $('#runtime-banner-title').textContent = `未检测到语言内核 (llama.cpp) · 推荐 ${rt.recommendedLabel || rt.recommended}`;
     $('#btn-install-runtime').textContent = '一键安装';
     $('#btn-install-runtime').dataset.rtKind = 'llm';
   }
@@ -590,8 +608,21 @@ function renderRuntimeBanner() {
       sdBtn.textContent = isSdInstalling
         ? `安装中 ${sd.pct || 0}%`
         : sd.installed
-        ? '重装图像内核'
-        : '安装图像内核';
+        ? '重装图像/视频内核'
+        : '安装图像/视频内核';
+    }
+  }
+
+  if (aud) {
+    populateSelect($('#select-env-audio-backend'), aud, isAudInstalling);
+    const audBtn = $('#btn-env-install-audio');
+    if (audBtn) {
+      audBtn.disabled = isAudInstalling;
+      audBtn.textContent = isAudInstalling
+        ? `安装中 ${aud.pct || 0}%`
+        : aud.installed
+        ? '重装语音内核'
+        : '安装语音内核';
     }
   }
 }
@@ -887,7 +918,8 @@ function renderSettingsView() {
     ['内存', `${hw.ramGb} GB`],
     ['驱动 / CUDA', hw.driver],
     ['语言内核', hw.runtime],
-    ['图像内核', hw.sdRuntime || '未安装']
+    ['图像 / 视频内核', hw.sdRuntime || '未安装'],
+    ['语音内核', hw.audioRuntime || '未安装']
   ];
   $('#env-hw-list').innerHTML = rows
     .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${k}</span><span class="mono">${v}</span></div>`)
@@ -1051,8 +1083,7 @@ function renderCatalog() {
       }
     }
 
-    const canDirectDownload =
-      activeCategory === 'llm' || (activeCategory === 'image' && Boolean(item.ready));
+    const canDirectDownload = activeCategory === 'llm' || Boolean(item.ready);
 
     let actionCtrl = '';
     if (isDownloading) {
@@ -1064,9 +1095,9 @@ function renderCatalog() {
     } else if (canDirectDownload) {
       actionCtrl = `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`;
     } else if (item.repo) {
-      actionCtrl = `<a class="btn-ghost btn-xs link-btn" href="https://hf-mirror.com/${item.repo}" target="_blank" rel="noopener">查看</a>`;
+      actionCtrl = `<div class="catalog-manual-wrap"><span class="catalog-manual-tag" title="该仓库未预配一键组合包，请点详情下载后放入本地模型目录">需自配包导入</span><a class="btn-ghost btn-xs link-btn" href="https://hf-mirror.com/${item.repo}" target="_blank" rel="noopener">详情</a></div>`;
     } else {
-      actionCtrl = `<span class="badge">即将支持</span>`;
+      actionCtrl = `<span class="catalog-manual-tag">需自配包导入</span>`;
     }
 
     row.innerHTML = `
@@ -1122,7 +1153,14 @@ function escapeHtml(s) {
 function renderChatHeader() {
   const activeLlm = snap ? getRunningModels('llm')[0] : null;
   const activeImg = snap ? getRunningModels('image')[0] : null;
+  const activeVid = snap ? getRunningModels('video')[0] : null;
+  const activeAuds = snap ? getRunningModels('audio') : [];
   const installedImgs = snap ? snap.models.filter((m) => m.category === 'image') : [];
+  const installedVids = snap ? snap.models.filter((m) => m.category === 'video') : [];
+  const installedAuds = snap ? snap.models.filter((m) => m.category === 'audio') : [];
+  const installedTts = installedAuds.filter((m) => m.subkind !== 'asr');
+  const installedAsr = installedAuds.filter((m) => m.subkind === 'asr');
+
   const dot = $('#chat-status-dot');
   const nameEl = $('#chat-model-name');
   const tpsEl = $('#chat-tps-chip');
@@ -1135,11 +1173,23 @@ function renderChatHeader() {
   $$('#chat-size-seg .seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.imgSize === chatImgSize);
   });
+  $$('#chat-vid-seg .seg-btn').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.vidFrames) === chatVidFrames);
+  });
   $('#chat-img-bar')?.classList.toggle('hidden', chatMode !== 'image');
+  $('#chat-vid-bar')?.classList.toggle('hidden', chatMode !== 'video');
+  $('#chat-aud-bar')?.classList.toggle('hidden', chatMode !== 'audio');
 
   const inp = $('#chat-input');
   if (inp) {
-    inp.placeholder = chatMode === 'image' ? '输入画面描述（支持中英文）' : '输入测试消息';
+    inp.placeholder =
+      chatMode === 'image'
+        ? '输入画面描述（支持中英文）'
+        : chatMode === 'video'
+        ? '输入视频画面与动作描述'
+        : chatMode === 'audio'
+        ? '输入文本合成语音，或点上方上传音频识别'
+        : '输入测试消息';
   }
 
   if (!dot || !nameEl) return;
@@ -1155,6 +1205,28 @@ function renderChatHeader() {
       nameEl.textContent = '未下载图像模型';
     }
     if (tpsEl) tpsEl.classList.add('hidden');
+  } else if (chatMode === 'video') {
+    if (activeVid) {
+      dot.classList.add('running');
+      nameEl.textContent = activeVid.name;
+    } else if (installedVids.length) {
+      nameEl.textContent = `${installedVids[0].name}（按需加载）`;
+    } else {
+      nameEl.textContent = '未下载视频模型';
+    }
+    if (tpsEl) tpsEl.classList.add('hidden');
+  } else if (chatMode === 'audio') {
+    if (activeAuds.length) {
+      dot.classList.add('running');
+      nameEl.textContent = activeAuds.map((a) => a.name).join(' + ');
+    } else if (installedAuds.length) {
+      nameEl.textContent = `${installedAuds[0].name}（按需调用）`;
+    } else {
+      nameEl.textContent = '未下载语音模型';
+    }
+    if (tpsEl) tpsEl.classList.add('hidden');
+    const upBtn = $('#btn-audio-upload');
+    if (upBtn) upBtn.disabled = chatStreaming || !installedAsr.length;
   } else {
     if (activeLlm) {
       dot.classList.add('running');
@@ -1177,6 +1249,12 @@ function renderChatHeader() {
     if (chatMode === 'image') {
       sendBtn.textContent = chatStreaming ? '生成中…' : '生成';
       sendBtn.disabled = chatStreaming || !installedImgs.length;
+    } else if (chatMode === 'video') {
+      sendBtn.textContent = chatStreaming ? '生成中…' : '生成';
+      sendBtn.disabled = chatStreaming || !installedVids.length;
+    } else if (chatMode === 'audio') {
+      sendBtn.textContent = chatStreaming ? '处理中…' : '合成';
+      sendBtn.disabled = chatStreaming || !installedTts.length;
     } else {
       sendBtn.textContent = chatStreaming ? '停止' : '发送';
       sendBtn.disabled = !chatStreaming && !activeLlm;
@@ -1217,6 +1295,98 @@ function renderChatMessages() {
               <div class="chat-img-meta mono">
                 <span>${escapeHtml(meta)}</span>
                 ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'image.png'}">保存</a>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+    box.scrollTop = box.scrollHeight;
+    return;
+  }
+
+  if (chatMode === 'video') {
+    const installedVids = snap ? snap.models.filter((m) => m.category === 'video') : [];
+    if (!chatVideoEntries.length) {
+      box.innerHTML = `<div class="chat-empty">${
+        installedVids.length
+          ? '输入视频提示词生成短视频，显存不足时智能模态会自动腾换显存'
+          : '请先在「模型 → 视频」页点击 + 下载一键视频包'
+      }</div>`;
+      return;
+    }
+    box.innerHTML = chatVideoEntries
+      .map((entry) => {
+        const userHtml = `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(entry.prompt)}</div></div>`;
+        if (entry.loading) {
+          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble muted-text">正在渲染视频（约需数十秒）…</div></div>`;
+        }
+        if (entry.error) {
+          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble">${escapeHtml(entry.error)}</div></div>`;
+        }
+        const isWebp = (entry.mimeType || '').includes('webp') || (entry.filename || '').endsWith('.webp');
+        const mediaEl = isWebp
+          ? `<img class="chat-gen-img" src="${entry.url}" alt="" />`
+          : `<video class="chat-gen-video" src="${entry.url}" controls autoplay loop muted playsinline></video>`;
+        const meta = `${entry.modelName || ''} · ${entry.frames || 17}帧 · ${entry.elapsedSec || 0}s`;
+        return `
+          ${userHtml}
+          <div class="chat-msg assistant">
+            <div class="chat-bubble">
+              ${mediaEl}
+              <div class="chat-img-meta mono">
+                <span>${escapeHtml(meta)}</span>
+                ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'video.webm'}">保存</a>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+    box.scrollTop = box.scrollHeight;
+    return;
+  }
+
+  if (chatMode === 'audio') {
+    const installedAuds = snap ? snap.models.filter((m) => m.category === 'audio') : [];
+    if (!chatAudioEntries.length) {
+      box.innerHTML = `<div class="chat-empty">${
+        installedAuds.length
+          ? '输入文字即可合成语音，或点击「上传音频转文字」进行识别'
+          : '请先在「模型 → 语音」页安装内核并下载语音模型'
+      }</div>`;
+      return;
+    }
+    box.innerHTML = chatAudioEntries
+      .map((entry) => {
+        const userHtml = `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(entry.label)}</div></div>`;
+        if (entry.loading) {
+          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble muted-text">${entry.kind === 'asr' ? '正在识别音频…' : '正在合成语音…'}</div></div>`;
+        }
+        if (entry.error) {
+          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble">${escapeHtml(entry.error)}</div></div>`;
+        }
+        if (entry.kind === 'asr') {
+          const meta = `${entry.modelName || ''} · ${entry.elapsedSec || 0}s`;
+          return `
+            ${userHtml}
+            <div class="chat-msg assistant">
+              <div class="chat-bubble">
+                <div>${escapeHtml(entry.text || '（未识别到文字）')}</div>
+                <div class="chat-img-meta mono"><span>${escapeHtml(meta)}</span></div>
+              </div>
+            </div>
+          `;
+        }
+        const meta = `${entry.modelName || ''} · ${entry.elapsedSec || 0}s`;
+        return `
+          ${userHtml}
+          <div class="chat-msg assistant">
+            <div class="chat-bubble">
+              <audio class="chat-gen-audio" controls autoplay src="${entry.url}"></audio>
+              <div class="chat-img-meta mono">
+                <span>${escapeHtml(meta)}</span>
+                ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'speech.wav'}">保存</a>` : ''}
               </div>
             </div>
           </div>
@@ -1293,6 +1463,79 @@ async function sendQuickChat() {
     } catch (err) {
       entry.loading = false;
       entry.error = `生图失败：${err.message}`;
+    } finally {
+      chatStreaming = false;
+      renderChatHeader();
+      renderChatMessages();
+    }
+    return;
+  }
+
+  if (chatMode === 'video') {
+    if (chatStreaming) return;
+    const inp = $('#chat-input');
+    const prompt = (inp.value || '').trim();
+    if (!prompt) return;
+    inp.value = '';
+    inp.style.height = '';
+    const entry = { prompt, frames: chatVidFrames, loading: true };
+    chatVideoEntries.push(entry);
+    chatStreaming = true;
+    renderChatHeader();
+    renderChatMessages();
+    try {
+      const res = await api.generateVideo({ prompt, video_frames: chatVidFrames });
+      const first = (res.data && res.data[0]) || {};
+      entry.loading = false;
+      entry.url = first.url || '';
+      entry.filename = first.filename || 'video.webm';
+      entry.mimeType = first.mimeType || 'video/webm';
+      entry.elapsedSec = res.elapsedSec;
+      entry.modelName = res.modelName;
+      if (res.snapshot) {
+        snap = res.snapshot;
+        renderAll();
+      }
+      if (res.swapped && res.swapped.length) {
+        showToast(`智能模态已自动腾换显存（暂下线 ${res.swapped.join('、')}）`);
+      }
+    } catch (err) {
+      entry.loading = false;
+      entry.error = `视频生成失败：${err.message}`;
+    } finally {
+      chatStreaming = false;
+      renderChatHeader();
+      renderChatMessages();
+    }
+    return;
+  }
+
+  if (chatMode === 'audio') {
+    if (chatStreaming) return;
+    const inp = $('#chat-input');
+    const text = (inp.value || '').trim();
+    if (!text) return;
+    inp.value = '';
+    inp.style.height = '';
+    const entry = { kind: 'tts', label: text, loading: true };
+    chatAudioEntries.push(entry);
+    chatStreaming = true;
+    renderChatHeader();
+    renderChatMessages();
+    try {
+      const res = await api.synthesizeSpeech({ text, sid: chatAudSid });
+      entry.loading = false;
+      entry.url = res.url || '';
+      entry.filename = res.filename || 'speech.wav';
+      entry.elapsedSec = res.elapsedSec;
+      entry.modelName = res.modelName;
+      if (res.snapshot) {
+        snap = res.snapshot;
+        renderAll();
+      }
+    } catch (err) {
+      entry.loading = false;
+      entry.error = `语音合成失败：${err.message}`;
     } finally {
       chatStreaming = false;
       renderChatHeader();
@@ -1450,8 +1693,8 @@ async function handleModelAction(action, id) {
       }
     } else {
       const targetModel = snap.models.find((x) => x.id === id);
-      snap = await api.stopModel(targetModel?.category || 'all');
-      showToast('已停止 · 显存已释放');
+      snap = await api.stopModel(targetModel?.category || 'all', id);
+      showToast('已停止 · 资源已释放');
     }
   } catch (err) {
     showToast(err.message);
@@ -1806,7 +2049,18 @@ function bindEvents() {
       const res = await api.installSdRuntime(backend);
       snap = res.snapshot;
       renderAll();
-      showToast('已加入下载管理 · 正在安装图像内核 sd.cpp');
+      showToast('已加入下载管理 · 正在安装图像/视频内核 sd.cpp');
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const startAudioInstall = async (backend) => {
+    try {
+      const res = await api.installAudioRuntime(backend);
+      snap = res.snapshot;
+      renderAll();
+      showToast('已加入下载管理 · 正在安装语音内核 sherpa-onnx');
     } catch (err) {
       showToast(err.message);
     }
@@ -1817,6 +2071,8 @@ function bindEvents() {
     const backend = $('#select-runtime-backend').value;
     if (kind === 'sd') {
       startSdInstall(backend);
+    } else if (kind === 'audio') {
+      startAudioInstall(backend);
     } else {
       startRuntimeInstall(backend);
     }
@@ -1844,13 +2100,28 @@ function bindEvents() {
     const label = sel.options[sel.selectedIndex]?.text || backend;
     if (snap.sdRuntime && snap.sdRuntime.installed) {
       openConfirmModal({
-        title: '重新安装图像推理内核',
-        message: `将使用 ${label} 下载最新版 stable-diffusion.cpp 并覆盖当前内核；若图像模型正在运行将先自动停止。确认继续？`,
+        title: '重新安装图像 / 视频内核',
+        message: `将使用 ${label} 下载最新版 stable-diffusion.cpp 并覆盖当前内核；若图像或视频模型正在运行将先自动停止。确认继续？`,
         confirmLabel: '确认重装',
         onConfirm: () => startSdInstall(backend)
       });
     } else {
       startSdInstall(backend);
+    }
+  });
+
+  $('#btn-env-install-audio').addEventListener('click', () => {
+    const sel = $('#select-env-audio-backend');
+    const backend = sel.value;
+    if (snap.audioRuntime && snap.audioRuntime.installed) {
+      openConfirmModal({
+        title: '重新安装语音内核',
+        message: '将下载最新版 sherpa-onnx（约 47 MB，支持语音合成与识别）并覆盖当前内核。确认继续？',
+        confirmLabel: '确认重装',
+        onConfirm: () => startAudioInstall(backend)
+      });
+    } else {
+      startAudioInstall(backend);
     }
   });
 
@@ -1939,9 +2210,55 @@ function bindEvents() {
       renderChatHeader();
     });
   });
+  $$('#chat-vid-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      chatVidFrames = Number(btn.dataset.vidFrames) || 17;
+      renderChatHeader();
+    });
+  });
+  $('#input-aud-sid')?.addEventListener('input', (e) => {
+    const v = parseInt(e.target.value, 10);
+    chatAudSid = Number.isNaN(v) ? 0 : Math.max(0, Math.min(200, v));
+  });
+  $('#btn-audio-upload')?.addEventListener('click', () => {
+    if (chatStreaming) return;
+    $('#input-audio-file')?.click();
+  });
+  $('#input-audio-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || chatStreaming) return;
+    const entry = { kind: 'asr', label: `音频识别 · ${file.name}`, loading: true };
+    chatAudioEntries.push(entry);
+    chatStreaming = true;
+    renderChatHeader();
+    renderChatMessages();
+    try {
+      const res = await api.transcribeAudio(file);
+      entry.loading = false;
+      entry.text = res.text || '';
+      entry.elapsedSec = res.elapsedSec;
+      entry.modelName = res.modelName;
+      if (res.snapshot) {
+        snap = res.snapshot;
+        renderAll();
+      }
+    } catch (err) {
+      entry.loading = false;
+      entry.error = `音频识别失败：${err.message}`;
+    } finally {
+      chatStreaming = false;
+      renderChatHeader();
+      renderChatMessages();
+    }
+  });
   $('#btn-chat-clear').addEventListener('click', () => {
     if (chatMode === 'image') {
       chatImageEntries = [];
+    } else if (chatMode === 'video') {
+      chatVideoEntries = [];
+    } else if (chatMode === 'audio') {
+      chatAudioEntries = [];
     } else {
       if (chatStreaming && chatAbort) chatAbort.abort();
       chatMessages = [];
@@ -2241,6 +2558,8 @@ function startTelemetryLoop() {
       const hasRtInstall = t.runtime && t.runtime.status === 'installing';
       const hadSdInstall = snap.sdRuntime && snap.sdRuntime.status === 'installing';
       const hasSdInstall = t.sdRuntime && t.sdRuntime.status === 'installing';
+      const hadAudInstall = snap.audioRuntime && snap.audioRuntime.status === 'installing';
+      const hasAudInstall = t.audioRuntime && t.audioRuntime.status === 'installing';
 
       snap.vramUsedGb = t.vramUsedGb;
       snap.hardware.vramTotalGb = t.vramTotalGb;
@@ -2249,22 +2568,36 @@ function startTelemetryLoop() {
       if (t.downloadQueue) snap.downloadQueue = t.downloadQueue;
       if (t.runtime) snap.runtime = t.runtime;
       if (t.sdRuntime) snap.sdRuntime = t.sdRuntime;
+      if (t.audioRuntime) snap.audioRuntime = t.audioRuntime;
       if (t.update) snap.update = t.update;
       renderTopbar();
-      if (hasRtInstall || hadRtInstall || hasSdInstall || hadSdInstall) renderRuntimeBanner();
+      if (
+        hasRtInstall ||
+        hadRtInstall ||
+        hasSdInstall ||
+        hadSdInstall ||
+        hasAudInstall ||
+        hadAudInstall
+      ) {
+        renderRuntimeBanner();
+      }
 
       if (
         prevRun !== nextRun ||
         (hadActiveDl && !hasActiveDl) ||
         (hadRtInstall && !hasRtInstall) ||
-        (hadSdInstall && !hasSdInstall)
+        (hadSdInstall && !hasSdInstall) ||
+        (hadAudInstall && !hasAudInstall)
       ) {
         await refreshSnapshot();
         if (hadRtInstall && !hasRtInstall && snap.runtime?.status === 'done') {
-          showToast('llama.cpp 推理内核安装完成');
+          showToast('llama.cpp 语言内核安装完成');
         }
         if (hadSdInstall && !hasSdInstall && snap.sdRuntime?.status === 'done') {
-          showToast('stable-diffusion.cpp 图像内核安装完成');
+          showToast('stable-diffusion.cpp 图像/视频内核安装完成');
+        }
+        if (hadAudInstall && !hasAudInstall && snap.audioRuntime?.status === 'done') {
+          showToast('sherpa-onnx 语音内核安装完成');
         }
       } else if (hasActiveDl && !$('#add-modal').classList.contains('hidden')) {
         renderCatalog();

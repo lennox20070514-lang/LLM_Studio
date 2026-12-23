@@ -5,6 +5,8 @@ from __future__ import annotations
 import concurrent.futures
 import math
 import re
+import shutil
+import tarfile
 import threading
 import time
 import urllib.request
@@ -13,7 +15,8 @@ from typing import Any
 
 import httpx
 
-from server.sd_runtime import IMAGE_BUNDLES, resolve_bundle_file_path
+from server.audio_runtime import AUDIO_BUNDLES
+from server.sd_runtime import IMAGE_BUNDLES, VIDEO_BUNDLES, resolve_bundle_file_path
 from server.version import APP_VERSION
 
 USER_AGENT = f"LLM-Studio/{APP_VERSION}"
@@ -261,13 +264,17 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
         },
     ],
     "audio": [
-        {"id": "cosyvoice-2", "name": "CosyVoice 2", "author": "FunAudioLLM", "vramGb": 3.2, "estMetric": "Phase 2"},
-        {"id": "fish-speech", "name": "Fish Speech 1.5", "author": "fishaudio", "vramGb": 3.8, "estMetric": "Phase 2"},
-        {"id": "kokoro-82m", "name": "Kokoro 82M", "author": "hexgrad", "vramGb": 0.6, "estMetric": "Phase 2"},
-        {"id": "f5-tts", "name": "F5-TTS", "author": "SWivid", "vramGb": 2.4, "estMetric": "Phase 2"},
-        {"id": "sensevoice", "name": "SenseVoice", "author": "FunAudioLLM", "vramGb": 1.4, "estMetric": "Phase 2"},
-        {"id": "whisper-large-v3-turbo", "name": "Whisper Large v3 Turbo", "author": "openai", "vramGb": 2.2, "estMetric": "Phase 2"},
-        {"id": "faster-whisper", "name": "faster-whisper", "author": "Systran", "vramGb": 1.8, "estMetric": "Phase 2"},
+        {
+            "id": b["id"],
+            "name": b["name"],
+            "author": b["author"],
+            "subkind": b["subkind"],
+            "vramGb": b["vramGb"],
+            "sizeGb": b["sizeGb"],
+            "estMetric": b["estMetric"],
+            "ready": True,
+        }
+        for b in AUDIO_BUNDLES
     ],
     "image": [
         {
@@ -283,12 +290,17 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
         for b in IMAGE_BUNDLES
     ],
     "video": [
-        {"id": "wan-2.2-5b", "name": "Wan 2.2 5B", "author": "Wan-AI", "vramGb": 9.8, "estMetric": "Phase 2"},
-        {"id": "wan-2.1-14b-q4", "name": "Wan 2.1 14B", "author": "Wan-AI", "vramGb": 11.2, "estMetric": "Phase 2"},
-        {"id": "wan-2.1-1.3b", "name": "Wan 2.1 1.3B", "author": "Wan-AI", "vramGb": 5.5, "estMetric": "Phase 2"},
-        {"id": "hunyuan-video", "name": "HunyuanVideo", "author": "tencent", "vramGb": 11.8, "estMetric": "Phase 2"},
-        {"id": "ltx-video", "name": "LTX-Video", "author": "Lightricks", "vramGb": 6.4, "estMetric": "Phase 2"},
-        {"id": "cogvideox-5b", "name": "CogVideoX-5B", "author": "THUDM", "vramGb": 10.6, "estMetric": "Phase 2"},
+        {
+            "id": b["id"],
+            "name": b["name"],
+            "author": b["author"],
+            "vramGb": b["vramGb"],
+            "sizeGb": b["sizeGb"],
+            "estMetric": b["estMetric"],
+            "ready": True,
+            "componentCount": len(b["files"]),
+        }
+        for b in VIDEO_BUNDLES
     ],
 }
 
@@ -761,7 +773,8 @@ def _parse_multimodal_rows(
                 "author": author,
                 "repo": rid,
                 "vramGb": round(min(24.0, max(1.2, est_size + 1.0)), 1),
-                "estMetric": "Phase 2",
+                "ready": False,
+                "manualImport": True,
                 "downloads": int(row.get("downloads") or 0),
             }
         )
@@ -1094,14 +1107,21 @@ class DownloadManager:
             self._pauses[task_id] = pause_evt
             self._active_resps[task_id] = []
             task.update({"status": "downloading", "stage": "继续下载…", "speedMb": 0.0, "error": None})
-            is_bundle = meta.get("kind") == "bundle"
-            jobs = meta.get("jobs") if is_bundle else None
-            urls = list(meta["urls"]) if not is_bundle else []
+            kind = meta.get("kind") or "gguf"
+            jobs = meta.get("jobs") if kind == "bundle" else None
+            urls = list(meta.get("urls") or [])
             dest = Path(meta["dest"])
-        if is_bundle and jobs:
+            extract_dir = Path(meta["extract_dir"]) if meta.get("extract_dir") else None
+        if kind == "bundle" and jobs:
             t = threading.Thread(
                 target=self._run_bundle_download,
                 args=(task_id, jobs, cancel_evt, pause_evt),
+                daemon=True,
+            )
+        elif kind == "archive" and extract_dir is not None:
+            t = threading.Thread(
+                target=self._run_archive_download,
+                args=(task_id, urls, dest, extract_dir, cancel_evt, pause_evt),
                 daemon=True,
             )
         else:
@@ -1203,6 +1223,7 @@ class DownloadManager:
         bundle: dict[str, Any],
         mirror_id: str,
         dest_dir: Path,
+        subdir: str = "image",
     ) -> dict[str, Any]:
         model_id = bundle["id"]
         name = bundle["name"]
@@ -1213,10 +1234,10 @@ class DownloadManager:
             if mirror_id == "hf-mirror"
             else ["huggingface", "hf-mirror", "modelscope"]
         )
-        image_root = dest_dir / "image"
+        modality_root = dest_dir / subdir
         file_jobs: list[dict[str, Any]] = []
         for fs in bundle["files"]:
-            dest = resolve_bundle_file_path(image_root, fs)
+            dest = resolve_bundle_file_path(modality_root, fs)
             urls = [build_download_url(m, fs["repo"], fs["file"]) for m in order]
             file_jobs.append(
                 {
@@ -1520,6 +1541,236 @@ class DownloadManager:
             if cancel_evt.is_set():
                 if current_dest is not None:
                     self._cleanup_partials(current_dest)
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
+                        )
+            elif pause_evt.is_set():
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "paused", "speedMb": 0.0, "stage": "已暂停", "error": None}
+                        )
+            else:
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "error", "speedMb": 0.0, "stage": "失败", "error": str(exc)}
+                        )
+
+    def start_archive_download(
+        self,
+        bundle: dict[str, Any],
+        mirror_id: str,
+        dest_dir: Path,
+    ) -> dict[str, Any]:
+        model_id = bundle["id"]
+        name = bundle["name"]
+        raw_url = bundle["archiveUrl"]
+        prefer_domestic = mirror_id in ("modelscope", "hf-mirror")
+        prefixes = (
+            ["https://ghfast.top/", "https://gh-proxy.com/", ""]
+            if prefer_domestic
+            else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
+        )
+        urls = [p + raw_url for p in prefixes]
+        audio_root = dest_dir / "audio"
+        extract_dir = audio_root / model_id
+        archive_dest = audio_root / f"{model_id}.tar.bz2"
+
+        with self._lock:
+            if model_id in self._tasks and self._tasks[model_id]["status"] == "downloading":
+                return dict(self._tasks[model_id])
+            cancel_evt = threading.Event()
+            pause_evt = threading.Event()
+            self._cancels[model_id] = cancel_evt
+            self._pauses[model_id] = pause_evt
+            self._active_resps[model_id] = []
+            self._meta[model_id] = {
+                "kind": "archive",
+                "urls": urls,
+                "dest": str(archive_dest),
+                "extract_dir": str(extract_dir),
+            }
+            est_mb = round(float(bundle.get("sizeGb") or 0.2) * 1024, 1)
+            task = {
+                "id": model_id,
+                "name": name,
+                "kind": "model",
+                "status": "downloading",
+                "pct": 0,
+                "speedMb": 0.0,
+                "downloadedMb": 0.0,
+                "totalMb": est_mb,
+                "stage": "连接语音模型源…",
+                "error": None,
+                "startedAt": int(time.time()),
+            }
+            self._tasks[model_id] = task
+
+        t = threading.Thread(
+            target=self._run_archive_download,
+            args=(model_id, urls, archive_dest, extract_dir, cancel_evt, pause_evt),
+            daemon=True,
+        )
+        t.start()
+        return dict(task)
+
+    def _run_archive_download(
+        self,
+        model_id: str,
+        urls: list[str],
+        archive_dest: Path,
+        extract_dir: Path,
+        cancel_evt: threading.Event,
+        pause_evt: threading.Event,
+    ) -> None:
+        def check_stop() -> None:
+            if cancel_evt.is_set():
+                raise InterruptedError("cancelled")
+            if pause_evt.is_set():
+                raise _DownloadPaused("paused")
+
+        try:
+            archive_dest.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                cached = dict(self._meta.get(model_id) or {})
+            url = cached.get("resolved_url")
+            total = int(cached.get("total") or 0)
+            supports_ranges = bool(cached.get("supports_ranges"))
+            last_err = None
+
+            if not url:
+                for cand_url in urls:
+                    check_stop()
+                    try:
+                        req = urllib.request.Request(
+                            cand_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
+                        )
+                        with urllib.request.urlopen(req, timeout=12) as resp:
+                            cr = resp.headers.get("Content-Range") or ""
+                            total = (
+                                int(cr.split("/")[-1])
+                                if "/" in cr
+                                else int(resp.headers.get("Content-Length") or 0)
+                            )
+                            supports_ranges = resp.status == 206
+                            url = cand_url
+                            break
+                    except Exception as exc:
+                        last_err = exc
+                        continue
+                check_stop()
+                if not url:
+                    raise RuntimeError(f"无法访问语音模型包: {last_err}")
+                with self._lock:
+                    if model_id in self._meta:
+                        self._meta[model_id].update(
+                            {"resolved_url": url, "total": total, "supports_ranges": supports_ranges}
+                        )
+
+            total_mb = round(total / (1024**2), 1) if total else 0.0
+            self._update_progress(model_id, cancel_evt, pause_evt, totalMb=total_mb, stage="下载模型包…")
+
+            tmp = Path(f"{archive_dest}.downloading")
+            existing = tmp.stat().st_size if (supports_ranges and tmp.exists()) else 0
+            if total and existing >= total:
+                existing = 0
+            done_bytes = existing
+            ses_bytes = 0
+            t0 = time.time()
+
+            headers = {"User-Agent": USER_AGENT}
+            if existing > 0 and supports_ranges:
+                headers["Range"] = f"bytes={existing}-"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as resp, open(
+                tmp, "ab" if existing else "wb"
+            ) as f:
+                with self._lock:
+                    self._active_resps.setdefault(model_id, []).append(resp)
+                if not total:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                while True:
+                    check_stop()
+                    buf = resp.read(64 * 1024)
+                    if not buf:
+                        break
+                    f.write(buf)
+                    done_bytes += len(buf)
+                    ses_bytes += len(buf)
+                    pct = min(90, int(done_bytes * 90 / total)) if total else 50
+                    spd = ses_bytes / max(time.time() - t0, 0.1) / (1024**2)
+                    self._update_progress(
+                        model_id,
+                        cancel_evt,
+                        pause_evt,
+                        pct=pct,
+                        speedMb=round(spd, 2),
+                        downloadedMb=round(done_bytes / (1024**2), 1),
+                    )
+            tmp.replace(archive_dest)
+            check_stop()
+
+            self._update_progress(model_id, cancel_evt, pause_evt, pct=92, speedMb=0.0, stage="解压语音模型…")
+            tmp_extract = extract_dir.parent / f".tmp_{extract_dir.name}"
+            if tmp_extract.exists():
+                shutil.rmtree(tmp_extract, ignore_errors=True)
+            tmp_extract.mkdir(parents=True, exist_ok=True)
+            base_resolved = tmp_extract.resolve()
+            with tarfile.open(archive_dest, "r:bz2") as tf:
+                for member in tf.getmembers():
+                    check_stop()
+                    if member.issym() or member.islnk():
+                        continue
+                    target_path = (tmp_extract / member.name).resolve()
+                    if not str(target_path).startswith(str(base_resolved)):
+                        continue
+                    if member.isdir():
+                        target_path.mkdir(parents=True, exist_ok=True)
+                    elif member.isfile():
+                        target_path.parent.mkdir(parents=True, exist_ok=True)
+                        src = tf.extractfile(member)
+                        if src is not None:
+                            with open(target_path, "wb") as dst:
+                                shutil.copyfileobj(src, dst)
+
+            if extract_dir.exists():
+                shutil.rmtree(extract_dir, ignore_errors=True)
+            tmp_extract.replace(extract_dir)
+            archive_dest.unlink(missing_ok=True)
+
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {
+                            "status": "done",
+                            "pct": 100,
+                            "speedMb": 0.0,
+                            "downloadedMb": total_mb or round(done_bytes / (1024**2), 1),
+                            "totalMb": total_mb or round(done_bytes / (1024**2), 1),
+                            "stage": "已完成",
+                        }
+                    )
+        except _DownloadPaused:
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "paused", "speedMb": 0.0, "stage": "已暂停", "error": None}
+                    )
+        except InterruptedError:
+            self._cleanup_partials(archive_dest)
+            archive_dest.unlink(missing_ok=True)
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
+                    )
+        except Exception as exc:
+            if cancel_evt.is_set():
+                self._cleanup_partials(archive_dest)
+                archive_dest.unlink(missing_ok=True)
                 with self._lock:
                     if model_id in self._tasks:
                         self._tasks[model_id].update(

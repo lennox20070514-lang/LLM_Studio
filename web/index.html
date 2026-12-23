@@ -450,7 +450,11 @@
               </div>
               <div class="env-runtime-row">
                 <select class="select-input mono" id="select-env-sd-backend"></select>
-                <button class="btn-ghost btn-xs" id="btn-env-install-sd">安装图像内核</button>
+                <button class="btn-ghost btn-xs" id="btn-env-install-sd">安装图像/视频内核</button>
+              </div>
+              <div class="env-runtime-row">
+                <select class="select-input mono" id="select-env-audio-backend"></select>
+                <button class="btn-ghost btn-xs" id="btn-env-install-audio">安装语音内核</button>
               </div>
             </div>
           </div>
@@ -459,7 +463,7 @@
           <div class="card about-card">
             <div class="about-left">
               <span class="about-brand">LLM Studio</span>
-              <span class="badge mono" id="about-version">v0.4.0</span>
+              <span class="badge mono" id="about-version">v0.5.0</span>
               <span class="about-update-note muted-text" id="about-update-note"></span>
             </div>
             <div class="about-actions">
@@ -508,9 +512,9 @@
     </div>
   </div>
 
-  <!-- Minimal Quick-Chat & Image Playground Drawer -->
+  <!-- Minimal Quick Playground Drawer (Text / Image / Video / Audio) -->
   <div class="chat-backdrop hidden" id="chat-backdrop"></div>
-  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="快速试聊与生图">
+  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="快速试玩">
     <div class="chat-head">
       <div class="chat-head-left">
         <span class="pulse-dot" id="chat-status-dot"></span>
@@ -518,14 +522,18 @@
         <span class="badge mono hidden" id="chat-tps-chip"></span>
       </div>
       <div class="chat-head-actions">
-        <div class="segmented chat-mode-seg" id="chat-mode-seg">
-          <button class="seg-btn active" data-chat-mode="text">对话</button>
-          <button class="seg-btn" data-chat-mode="image">生图</button>
-        </div>
         <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
         <button class="modal-close" id="btn-chat-close" aria-label="关闭">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
+      </div>
+    </div>
+    <div class="chat-mode-strip">
+      <div class="segmented chat-mode-seg" id="chat-mode-seg">
+        <button class="seg-btn active" data-chat-mode="text">对话</button>
+        <button class="seg-btn" data-chat-mode="image">生图</button>
+        <button class="seg-btn" data-chat-mode="video">视频</button>
+        <button class="seg-btn" data-chat-mode="audio">语音</button>
       </div>
     </div>
     <div class="chat-messages" id="chat-messages"></div>
@@ -536,6 +544,21 @@
         <button class="seg-btn" data-img-size="768x768">768</button>
         <button class="seg-btn active" data-img-size="1024x1024">1024</button>
       </div>
+    </div>
+    <div class="chat-img-bar hidden" id="chat-vid-bar">
+      <span class="muted-text">时长</span>
+      <div class="segmented chat-size-seg" id="chat-vid-seg">
+        <button class="seg-btn active" data-vid-frames="17">17帧 · 快速</button>
+        <button class="seg-btn" data-vid-frames="33">33帧 · 2秒</button>
+      </div>
+    </div>
+    <div class="chat-img-bar hidden" id="chat-aud-bar">
+      <label class="chat-aud-sid-wrap">
+        <span class="muted-text">音色 ID</span>
+        <input type="number" id="input-aud-sid" class="ctx-num-input chat-aud-sid mono" min="0" max="200" value="0" />
+      </label>
+      <button class="btn-secondary btn-xs" id="btn-audio-upload">上传音频转文字</button>
+      <input type="file" id="input-audio-file" class="hidden" accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*" />
     </div>
     <div class="chat-composer">
       <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="输入测试消息"></textarea>

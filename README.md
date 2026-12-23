@@ -7,10 +7,10 @@
 1. **单文件直接运行**：双击 **`dist\LLM Studio.exe`**（或项目根目录的 **`LLM Studio.exe`**）——**免装 Python、免装 `uv`、免装 CUDA Toolkit**，原生 Win11 无边框圆角窗口，无黑框。
 2. **首次在新电脑运行**：
    - 自动在 `.exe` 同级生成便携 `./data/` 目录；
-   - 自动探测显卡与驱动，在「模型」页顶部给出 **`一键安装`** 自动拉取并校验匹配的 `llama.cpp` 内核（CUDA 13.5 / CUDA 12.4 / Vulkan / CPU，内置国内加速镜像）；
-   - 点击右上角 `+` 可从 20 款核验精选目录或全模态下滑无限加载搜索直接下载模型，并支持展开切换量化版本；
+   - 自动探测显卡与驱动，在 `语言 / 语音 / 图像 / 视频` 各子页缺失内核时自动展示 **`一键安装`** 条（`llama.cpp`、`stable-diffusion.cpp`、`sherpa-onnx`，均内置国内加速镜像）；
+   - 点击右上角 `+` 可直接下载开箱即用一键组合包（20 款语言模型 + 7 套生图包 + 3 套 Wan 视频包 + 6 套中英语音 TTS/ASR 包），也支持全模态下滑无限加载搜索（非组合包仓库会明确提示 `需自配包导入`）；
    - 点击顶栏 `↓` 打开 **下载管理**，支持实时查看进度与速度、**暂停 / 断点续传**与**随时取消**；
-   - 点击顶栏 **试聊** 呼出右侧极简试聊抽屉，快速验证模型回复质量与思考开关；关闭窗口默认最小化到 Windows 系统托盘，本地网关继续在后台运行。
+   - 点击顶栏 **试聊** 呼出右侧四模态试玩窗（`对话 / 生图 / 视频 / 语音`），支持直接测模、生图、生成视频、语音合成播放与音频转文字；关闭窗口默认最小化到 Windows 系统托盘，本地网关继续在后台运行。
 3. **自动更新**：启动后后台静默检查 [GitHub Releases](https://github.com/lennox20070514-lang/LLM_Studio/releases)，有新版时可在「设置」底部一键无损原地升级（`./data/` 内全部模型、Key 与统计数据完整保留）。
 4. **命令行 / 无界面模式**：`.\LLM Studio.exe --server`（或开发态 `.\scripts\start-station.ps1`）。
 5. **重新打包独立整包**：
@@ -24,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
 - **Base URL**：`http://127.0.0.1:8787` 或 `http://127.0.0.1:8787/v1`（自动兼容双 `/v1/v1/` 与多协议）
 - **Model**：统一填写 `local`
 - **API Key**：在界面 `API Keys` 页点击复制图标获取 `sk-local-...`
-- **原生支持协议**：OpenAI Chat (`/v1/chat/completions`) · Anthropic Messages (`/v1/messages` + `count_tokens`) · OpenAI Responses (`/v1/responses`) · OpenAI Images (`/v1/images/generations`)
+- **原生支持协议**：OpenAI Chat (`/v1/chat/completions`) · Anthropic Messages (`/v1/messages` + `count_tokens`) · OpenAI Responses (`/v1/responses`) · OpenAI Images (`/v1/images/generations`) · Videos (`/v1/videos/generations`) · OpenAI Audio (`/v1/audio/speech` & `/v1/audio/transcriptions`)
 
 ## 目录结构
 

@@ -21,6 +21,7 @@ uv run pyinstaller --noconfirm --clean --onefile --windowed `
     --hidden-import uvicorn.protocols --hidden-import uvicorn.protocols.http --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.protocols.http.h11_impl `
     --hidden-import uvicorn.protocols.websockets --hidden-import uvicorn.protocols.websockets.auto `
     --hidden-import uvicorn.lifespan --hidden-import uvicorn.lifespan.on `
+    --hidden-import python_multipart --hidden-import multipart `
     --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
     --exclude-module webview.platforms.android --exclude-module webview.platforms.cocoa `
     --exclude-module webview.platforms.gtk --exclude-module webview.platforms.qt `

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -18,11 +19,13 @@ from typing import Any, Callable
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from server.audio_installer import AudioRuntimeInstaller
+from server.audio_runtime import AUDIO_BUNDLES_BY_ID, AudioRuntime, discover_audio_models
 from server.db import DEFAULT_DOWNLOAD_DIR, StationDB
 from server.downloader import (
     MODEL_CATALOG,
@@ -34,11 +37,24 @@ from server.downloader import (
     search_models_paginated,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
-from server.paths import DATA_DIR, GATEWAY_LOG, IMAGES_OUT_DIR, WEB_DIR
+from server.paths import (
+    AUDIO_OUT_DIR,
+    DATA_DIR,
+    GATEWAY_LOG,
+    IMAGES_OUT_DIR,
+    VIDEOS_OUT_DIR,
+    WEB_DIR,
+)
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 from server.runtime_installer import RuntimeInstaller
 from server.sd_installer import SdRuntimeInstaller
-from server.sd_runtime import IMAGE_BUNDLES_BY_ID, SdRuntime, discover_image_models
+from server.sd_runtime import (
+    IMAGE_BUNDLES_BY_ID,
+    VIDEO_BUNDLES_BY_ID,
+    SdRuntime,
+    discover_image_models,
+    discover_video_models,
+)
 from server.updater import AppUpdater
 from server.version import APP_NAME, APP_VERSION, GITHUB_URL
 
@@ -47,9 +63,11 @@ GATEWAY_PORT = 8787
 db = StationDB()
 runtime = LlamaRuntime()
 sd_runtime = SdRuntime()
+audio_runtime = AudioRuntime()
 downloads = DownloadManager()
 runtime_installer = RuntimeInstaller()
 sd_installer = SdRuntimeInstaller()
+audio_installer = AudioRuntimeInstaller()
 updater = AppUpdater()
 
 _last_evicted_llm_id: str | None = None
@@ -81,6 +99,7 @@ async def lifespan(_app: FastAPI):
     yield
     runtime.stop()
     sd_runtime.stop()
+    audio_runtime.stop()
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
@@ -109,6 +128,9 @@ async def normalize_and_log(request: Request, call_next):
         "/responses",
         "/embeddings",
         "/images/generations",
+        "/videos/generations",
+        "/audio/speech",
+        "/audio/transcriptions",
         "/models",
         "/event_logging/",
         "/api/hello",
@@ -129,6 +151,7 @@ async def normalize_and_log(request: Request, call_next):
 def _collect_unified_downloads(
     rt_status: dict[str, Any],
     sd_status: dict[str, Any],
+    audio_status: dict[str, Any],
     upd_status: dict[str, Any],
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
@@ -162,6 +185,21 @@ def _collect_unified_downloads(
                 "error": sd_status.get("error"),
             }
         )
+    # sherpa-onnx audio runtime install task
+    if audio_status.get("status") in ("installing", "done", "cancelled", "error"):
+        st_map = {"installing": "downloading"}
+        items.append(
+            {
+                "id": "__audio_runtime__",
+                "name": "sherpa-onnx 语音内核",
+                "kind": "runtime",
+                "status": st_map.get(audio_status["status"], audio_status["status"]),
+                "pct": audio_status.get("pct", 0),
+                "speedMb": audio_status.get("speedMb", 0.0),
+                "stage": audio_status.get("stage", ""),
+                "error": audio_status.get("error"),
+            }
+        )
     # Self-update download task
     if upd_status.get("status") in ("downloading", "applying"):
         items.append(
@@ -187,10 +225,17 @@ def _build_snapshot() -> dict[str, Any]:
     hw = get_hardware_snapshot()
     discovered_llm = discover_gguf_models(settings["downloadDir"])
     discovered_img = discover_image_models(settings["downloadDir"])
+    discovered_vid = discover_video_models(settings["downloadDir"])
+    discovered_aud = discover_audio_models(settings["downloadDir"])
     stats_map = db.get_all_model_stats()
-    running_ids = runtime.get_running_ids() + sd_runtime.get_running_ids()
+    running_ids = (
+        runtime.get_running_ids()
+        + sd_runtime.get_running_ids()
+        + audio_runtime.get_running_ids()
+    )
     rt_status = runtime_installer.get_status(hw["gpu"], hw["driver"])
     sd_status = sd_installer.get_status(hw["gpu"])
+    audio_status = audio_installer.get_status()
     upd_status = updater.get_status()
 
     models = []
@@ -226,6 +271,33 @@ def _build_snapshot() -> dict[str, Any]:
                 "defaultSize": im.get("defaultSize", "1024x1024"),
             }
         )
+    for vm in discovered_vid:
+        models.append(
+            {
+                "id": vm["id"],
+                "category": "video",
+                "name": vm["name"],
+                "vramGb": vm["vramGb"],
+                "sizeGb": vm["sizeGb"],
+                "estMetric": vm.get("estMetric", "~45s/段"),
+                "defaultWidth": vm.get("defaultWidth", 832),
+                "defaultHeight": vm.get("defaultHeight", 480),
+                "videoFrames": vm.get("videoFrames", 33),
+                "fps": vm.get("fps", 16),
+            }
+        )
+    for am in discovered_aud:
+        models.append(
+            {
+                "id": am["id"],
+                "category": "audio",
+                "subkind": am.get("subkind", "tts"),
+                "name": am["name"],
+                "vramGb": am["vramGb"],
+                "sizeGb": am["sizeGb"],
+                "estMetric": am.get("estMetric", "语音"),
+            }
+        )
 
     lan_ip = hw.get("lanIp") or "127.0.0.1"
     return {
@@ -237,6 +309,7 @@ def _build_snapshot() -> dict[str, Any]:
         "hardware": {
             **hw,
             "sdRuntime": "stable-diffusion.cpp" if sd_status["installed"] else "未安装",
+            "audioRuntime": "sherpa-onnx" if audio_status["installed"] else "未安装",
         },
         "vramUsedGb": hw["vramUsedGb"],
         "gateway": {
@@ -259,9 +332,10 @@ def _build_snapshot() -> dict[str, Any]:
         "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
         "downloads": downloads.get_active(),
-        "downloadQueue": _collect_unified_downloads(rt_status, sd_status, upd_status),
+        "downloadQueue": _collect_unified_downloads(rt_status, sd_status, audio_status, upd_status),
         "runtime": rt_status,
         "sdRuntime": sd_status,
+        "audioRuntime": audio_status,
         "update": upd_status,
         "runningModelIds": running_ids,
         "activeConfig": {
@@ -288,15 +362,21 @@ def api_telemetry():
     hw = get_hardware_snapshot()
     rt_status = runtime_installer.get_status(hw["gpu"], hw["driver"])
     sd_status = sd_installer.get_status(hw["gpu"])
+    audio_status = audio_installer.get_status()
     upd_status = updater.get_status()
     return {
         "vramUsedGb": hw["vramUsedGb"],
         "vramTotalGb": hw["vramTotalGb"],
-        "runningModelIds": runtime.get_running_ids() + sd_runtime.get_running_ids(),
+        "runningModelIds": (
+            runtime.get_running_ids()
+            + sd_runtime.get_running_ids()
+            + audio_runtime.get_running_ids()
+        ),
         "downloads": downloads.get_active(),
-        "downloadQueue": _collect_unified_downloads(rt_status, sd_status, upd_status),
+        "downloadQueue": _collect_unified_downloads(rt_status, sd_status, audio_status, upd_status),
         "runtime": rt_status,
         "sdRuntime": sd_status,
+        "audioRuntime": audio_status,
         "update": upd_status,
     }
 
@@ -319,6 +399,8 @@ def api_cancel_download(task_id: str):
         runtime_installer.cancel()
     elif task_id == "__sd_runtime__":
         sd_installer.cancel()
+    elif task_id == "__audio_runtime__":
+        audio_installer.cancel()
     elif task_id == "__update__":
         updater.cancel_download()
     else:
@@ -379,6 +461,7 @@ def api_clear_downloads():
     downloads.clear_finished()
     runtime_installer.clear_finished()
     sd_installer.clear_finished()
+    audio_installer.clear_finished()
     return {"snapshot": _build_snapshot()}
 
 
@@ -393,7 +476,10 @@ def api_apply_update():
     settings = db.get_settings()
     prefer_domestic = settings["activeMirror"] in ("modelscope", "hf-mirror")
     try:
-        st = updater.start_update(prefer_domestic=prefer_domestic, stop_runtime_cb=runtime.stop)
+        st = updater.start_update(
+            prefer_domestic=prefer_domestic,
+            stop_runtime_cb=lambda: (runtime.stop(), sd_runtime.stop(), audio_runtime.stop()),
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"update": st, "snapshot": _build_snapshot()}
@@ -420,13 +506,37 @@ async def api_delete_model(model_id: str):
     if target_img:
         if sd_runtime.is_alive() and sd_runtime.active_model_id == model_id:
             await asyncio.to_thread(sd_runtime.stop)
-        # Remove primary weight file while preserving shared VAEs/encoders used by other bundles
         p = Path(target_img["primaryPath"])
         try:
             if p.exists():
                 p.unlink()
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"删除图像模型失败: {exc}") from exc
+        return {"snapshot": _build_snapshot()}
+
+    discovered_vid = discover_video_models(settings["downloadDir"])
+    target_vid = next((m for m in discovered_vid if m["id"] == model_id), None)
+    if target_vid:
+        if sd_runtime.is_alive() and sd_runtime.active_model_id == model_id:
+            await asyncio.to_thread(sd_runtime.stop)
+        p = Path(target_vid["primaryPath"])
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"删除视频模型失败: {exc}") from exc
+        return {"snapshot": _build_snapshot()}
+
+    discovered_aud = discover_audio_models(settings["downloadDir"])
+    target_aud = next((m for m in discovered_aud if m["id"] == model_id), None)
+    if target_aud:
+        audio_runtime.stop(model_id)
+        d = Path(target_aud["dir"])
+        try:
+            if d.exists():
+                shutil.rmtree(d)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"删除语音模型失败: {exc}") from exc
         return {"snapshot": _build_snapshot()}
 
     raise HTTPException(status_code=404, detail="模型不存在")
@@ -467,15 +577,26 @@ async def api_install_sd_runtime(req: InstallRuntimeReq):
     return {"sdRuntime": task, "snapshot": _build_snapshot()}
 
 
-async def _ensure_vram_for_image(target_img: dict[str, Any]) -> list[str]:
+@app.post("/api/audio-runtime/install")
+async def api_install_audio_runtime(req: InstallRuntimeReq):
+    audio_runtime.stop()
+    settings = db.get_settings()
+    backend = req.backend or "onnx-x64"
+    task = audio_installer.start_install(backend, settings["activeMirror"])
+    return {"audioRuntime": task, "snapshot": _build_snapshot()}
+
+
+async def _ensure_vram_for_sd(target_sd: dict[str, Any]) -> list[str]:
     global _last_evicted_llm_id
     swapped: list[str] = []
-    if sd_runtime.is_alive() and sd_runtime.active_model_name and sd_runtime.active_model_id != target_img["id"]:
+    if sd_runtime.is_alive() and sd_runtime.active_model_name and sd_runtime.active_model_id != target_sd["id"]:
         swapped.append(sd_runtime.active_model_name)
+        await asyncio.to_thread(sd_runtime.stop)
+        await asyncio.sleep(0.35)
 
     hw = get_hardware_snapshot()
     free_gb = max(0.0, hw["vramTotalGb"] - hw["vramUsedGb"])
-    need_gb = float(target_img.get("vramGb") or 6.0)
+    need_gb = float(target_sd.get("vramGb") or 6.0)
     if runtime.is_alive() and free_gb < need_gb + 0.5:
         settings = db.get_settings()
         if not settings["smartModality"]:
@@ -505,7 +626,7 @@ async def _ensure_vram_for_llm(target_llm: dict[str, Any], ctx_size: int) -> lis
         if not settings["smartModality"]:
             raise HTTPException(
                 status_code=409,
-                detail=f"当前图像模型占用显存（剩余约 {free_gb:.1f} GB），请先停止图像模型或开启「智能模态」",
+                detail=f"当前图像/视频模型占用显存（剩余约 {free_gb:.1f} GB），请先停止对应模型或开启「智能模态」",
             )
         if sd_runtime.active_model_name:
             swapped.append(sd_runtime.active_model_name)
@@ -539,29 +660,56 @@ async def api_start_model(req: StartModelReq):
         discovered_img = discover_image_models(settings["downloadDir"])
         target_img = next((m for m in discovered_img if m["id"] == req.modelId), None)
         if target_img:
-            swapped = await _ensure_vram_for_image(target_img)
+            swapped = await _ensure_vram_for_sd(target_img)
             try:
                 await asyncio.to_thread(sd_runtime.start, target_img)
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             return {"swapped": swapped, "snapshot": _build_snapshot()}
 
+        discovered_vid = discover_video_models(settings["downloadDir"])
+        target_vid = next((m for m in discovered_vid if m["id"] == req.modelId), None)
+        if target_vid:
+            swapped = await _ensure_vram_for_sd(target_vid)
+            try:
+                await asyncio.to_thread(sd_runtime.start, target_vid)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {"swapped": swapped, "snapshot": _build_snapshot()}
+
+        discovered_aud = discover_audio_models(settings["downloadDir"])
+        target_aud = next((m for m in discovered_aud if m["id"] == req.modelId), None)
+        if target_aud:
+            try:
+                audio_runtime.start(target_aud)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {"swapped": [], "snapshot": _build_snapshot()}
+
         raise HTTPException(status_code=404, detail="模型不存在")
 
 
 class StopModelReq(BaseModel):
-    category: str | None = None  # llm | image | all
+    category: str | None = None  # llm | image | video | audio | all
+    modelId: str | None = None
 
 
 @app.post("/api/models/stop")
 async def api_stop_model(req: StopModelReq | None = None):
     global _last_evicted_llm_id
     cat = (req.category if req else None) or "all"
+    mid = req.modelId if req else None
     if cat in ("llm", "all"):
         _last_evicted_llm_id = None
         await asyncio.to_thread(runtime.stop)
-    if cat in ("image", "all"):
+    if cat == "all":
         await asyncio.to_thread(sd_runtime.stop)
+        audio_runtime.stop()
+    elif cat in ("image", "video"):
+        if not sd_runtime.active_category or sd_runtime.active_category == cat:
+            await asyncio.to_thread(sd_runtime.stop)
+    elif cat == "audio":
+        audio_runtime.stop(mid)
     return {"snapshot": _build_snapshot()}
 
 
@@ -741,7 +889,7 @@ class GenerateImageReq(BaseModel):
 
 async def _ensure_running_image_model(preferred_id: str | None = None) -> list[str]:
     async with _swap_lock:
-        if sd_runtime.is_alive():
+        if sd_runtime.is_alive() and sd_runtime.active_category == "image":
             if not preferred_id or preferred_id in ("local", sd_runtime.active_model_id):
                 return []
         settings = db.get_settings()
@@ -752,7 +900,7 @@ async def _ensure_running_image_model(preferred_id: str | None = None) -> list[s
                 detail="尚未下载图像模型，请先在「模型 → 图像」页点击 + 下载并启用一个图像模型",
             )
         target = next((m for m in imgs if m["id"] == preferred_id), None) or imgs[0]
-        swapped = await _ensure_vram_for_image(target)
+        swapped = await _ensure_vram_for_sd(target)
         try:
             await asyncio.to_thread(sd_runtime.start, target)
         except Exception as exc:
@@ -790,6 +938,157 @@ def api_get_output_image(filename: str):
     return FileResponse(target, media_type="image/png")
 
 
+class GenerateVideoReq(BaseModel):
+    prompt: str
+    width: int | None = None
+    height: int | None = None
+    video_frames: int | None = None
+    fps: int | None = None
+    negative_prompt: str = ""
+    steps: int | None = None
+    cfg_scale: float | None = None
+    seed: int | None = None
+    model: str | None = None
+    output_format: str = "webm"
+
+
+async def _ensure_running_video_model(preferred_id: str | None = None) -> list[str]:
+    async with _swap_lock:
+        if sd_runtime.is_alive() and sd_runtime.active_category == "video":
+            if not preferred_id or preferred_id in ("local", sd_runtime.active_model_id):
+                return []
+        settings = db.get_settings()
+        vids = discover_video_models(settings["downloadDir"])
+        if not vids:
+            raise HTTPException(
+                status_code=503,
+                detail="尚未下载视频模型，请先在「模型 → 视频」页点击 + 下载一键视频包",
+            )
+        target = next((m for m in vids if m["id"] == preferred_id), None) or vids[0]
+        swapped = await _ensure_vram_for_sd(target)
+        try:
+            await asyncio.to_thread(sd_runtime.start, target)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return swapped
+
+
+@app.post("/api/videos/generate")
+async def api_quick_generate_video(req: GenerateVideoReq):
+    if not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="请输入视频提示词")
+    swapped = await _ensure_running_video_model(req.model)
+    try:
+        res = await asyncio.to_thread(
+            sd_runtime.generate_video,
+            req.prompt.strip(),
+            req.width,
+            req.height,
+            req.video_frames,
+            req.fps,
+            req.negative_prompt,
+            req.steps,
+            req.cfg_scale,
+            req.seed,
+            req.output_format,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {**res, "swapped": swapped, "snapshot": _build_snapshot()}
+
+
+@app.get("/api/outputs/videos/{filename}")
+def api_get_output_video(filename: str):
+    safe = Path(filename).name
+    target = (VIDEOS_OUT_DIR / safe).resolve()
+    if not str(target).startswith(str(VIDEOS_OUT_DIR.resolve())) or not target.is_file():
+        raise HTTPException(status_code=404)
+    ext = target.suffix.lower()
+    media = {
+        ".webm": "video/webm",
+        ".mp4": "video/mp4",
+        ".avi": "video/x-msvideo",
+        ".webp": "image/webp",
+    }.get(ext, "application/octet-stream")
+    return FileResponse(target, media_type=media)
+
+
+class SpeechReq(BaseModel):
+    input: str | None = None
+    text: str | None = None
+    model: str | None = None
+    voice: str | int | None = None
+    sid: int = 0
+    speed: float = 1.0
+
+
+def _ensure_running_audio(subkind: str, preferred_id: str | None = None) -> None:
+    cur = audio_runtime.active_tts if subkind == "tts" else audio_runtime.active_asr
+    if cur and (not preferred_id or preferred_id in ("local", cur["id"])):
+        return
+    settings = db.get_settings()
+    auds = [m for m in discover_audio_models(settings["downloadDir"]) if m.get("subkind") == subkind]
+    if not auds:
+        label = "语音合成 (TTS)" if subkind == "tts" else "语音识别 (ASR)"
+        raise HTTPException(
+            status_code=503,
+            detail=f"尚未下载{label}模型，请先在「模型 → 语音」页点击 + 下载",
+        )
+    target = next((m for m in auds if m["id"] == preferred_id), None) or auds[0]
+    try:
+        audio_runtime.start(target)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+def _parse_sid(voice: str | int | None, sid: int = 0) -> int:
+    if sid:
+        return max(0, int(sid))
+    if isinstance(voice, int):
+        return max(0, voice)
+    if isinstance(voice, str) and voice.strip().isdigit():
+        return max(0, int(voice.strip()))
+    return 0
+
+
+@app.post("/api/audio/speech")
+async def api_quick_audio_speech(req: SpeechReq):
+    txt = (req.input or req.text or "").strip()
+    if not txt:
+        raise HTTPException(status_code=400, detail="请输入要合成的文本")
+    _ensure_running_audio("tts", req.model)
+    try:
+        res = await asyncio.to_thread(audio_runtime.synthesize, txt, _parse_sid(req.voice, req.sid), req.speed)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {**res, "snapshot": _build_snapshot()}
+
+
+@app.post("/api/audio/transcribe")
+async def api_quick_audio_transcribe(
+    file: UploadFile = File(...),
+    model: str | None = Form(None),
+):
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="音频文件为空")
+    _ensure_running_audio("asr", model)
+    try:
+        res = await asyncio.to_thread(audio_runtime.transcribe, raw, file.filename or "input.wav")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {**res, "snapshot": _build_snapshot()}
+
+
+@app.get("/api/outputs/audio/{filename}")
+def api_get_output_audio(filename: str):
+    safe = Path(filename).name
+    target = (AUDIO_OUT_DIR / safe).resolve()
+    if not str(target).startswith(str(AUDIO_OUT_DIR.resolve())) or not target.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(target, media_type="audio/wav")
+
+
 @app.post("/api/models/download")
 def api_download_model(req: DownloadReq):
     settings = db.get_settings()
@@ -799,17 +1098,41 @@ def api_download_model(req: DownloadReq):
     if req.category == "image":
         bid = req.catalogId or req.modelId
         if bid and bid in IMAGE_BUNDLES_BY_ID:
-            task = downloads.start_bundle_download(IMAGE_BUNDLES_BY_ID[bid], mirror_id, dest_dir)
+            task = downloads.start_bundle_download(
+                IMAGE_BUNDLES_BY_ID[bid], mirror_id, dest_dir, subdir="image"
+            )
             return {"task": task, "snapshot": _build_snapshot()}
         raise HTTPException(
             status_code=400,
-            detail="请从图像精选列表选择一键配套模型（自动配齐 VAE 与文本编码器）",
+            detail="该仓库未预配一键包，请点击「详情」查看后将权重文件手动导入本地模型目录",
+        )
+
+    if req.category == "video":
+        bid = req.catalogId or req.modelId
+        if bid and bid in VIDEO_BUNDLES_BY_ID:
+            task = downloads.start_bundle_download(
+                VIDEO_BUNDLES_BY_ID[bid], mirror_id, dest_dir, subdir="video"
+            )
+            return {"task": task, "snapshot": _build_snapshot()}
+        raise HTTPException(
+            status_code=400,
+            detail="该仓库未预配一键包，请点击「详情」查看后将权重文件手动导入本地模型目录",
+        )
+
+    if req.category == "audio":
+        bid = req.catalogId or req.modelId
+        if bid and bid in AUDIO_BUNDLES_BY_ID:
+            task = downloads.start_archive_download(
+                AUDIO_BUNDLES_BY_ID[bid], mirror_id, dest_dir
+            )
+            return {"task": task, "snapshot": _build_snapshot()}
+        raise HTTPException(
+            status_code=400,
+            detail="该仓库未预配一键包，请点击「详情」查看后将语音模型目录手动导入本地模型目录",
         )
 
     if req.category != "llm":
-        raise HTTPException(
-            status_code=400, detail="语音与视频推理引擎将在后续版本接入，当前已支持语言与图像模型"
-        )
+        raise HTTPException(status_code=400, detail="未知模型分类")
 
     if req.repo and req.file:
         mid = req.modelId or req.catalogId or req.file.replace(".gguf", "").lower()
@@ -1346,6 +1669,117 @@ async def v1_images_generations(request: Request):
         else:
             data_out.append({"b64_json": item.get("b64_json", "")})
     return {"created": res["created"], "data": data_out}
+
+
+@app.post("/v1/videos/generations")
+async def v1_videos_generations(request: Request):
+    _authenticate_v1(request)
+    body = await request.json()
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": "prompt is required", "type": "invalid_request_error"}},
+        )
+    req_model = body.get("model")
+    pref_id = None if (not req_model or req_model in ("local", "sora", "wan")) else str(req_model)
+    await _ensure_running_video_model(pref_id)
+
+    width = body.get("width")
+    height = body.get("height")
+    if (not width or not height) and isinstance(body.get("size"), str) and "x" in body["size"]:
+        parts = body["size"].lower().split("x", 1)
+        try:
+            width, height = int(parts[0]), int(parts[1])
+        except ValueError:
+            pass
+    vframes = body.get("video_frames") or body.get("frames")
+    fps = body.get("fps")
+    neg = str(body.get("negative_prompt") or "")
+    steps = body.get("steps")
+    cfg = body.get("cfg_scale")
+    seed = body.get("seed")
+    out_fmt = str(body.get("output_format") or "webm").lower()
+    resp_fmt = str(body.get("response_format") or "url").lower()
+
+    try:
+        res = await asyncio.to_thread(
+            sd_runtime.generate_video,
+            prompt,
+            width,
+            height,
+            vframes,
+            fps,
+            neg,
+            steps,
+            cfg,
+            seed,
+            out_fmt,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": {"message": str(exc), "type": "server_error"}},
+        ) from exc
+
+    base_host = str(request.base_url).rstrip("/")
+    data_out = []
+    for item in res["data"]:
+        if resp_fmt == "b64_json":
+            data_out.append({"b64_json": item.get("b64_json", ""), "mime_type": item.get("mimeType")})
+        else:
+            data_out.append({"url": f"{base_host}{item['url']}", "mime_type": item.get("mimeType")})
+    return {"created": res["created"], "model": res["model"], "data": data_out}
+
+
+@app.post("/v1/audio/speech")
+async def v1_audio_speech(request: Request):
+    _authenticate_v1(request)
+    body = await request.json()
+    txt = str(body.get("input") or body.get("text") or "").strip()
+    if not txt:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": "input is required", "type": "invalid_request_error"}},
+        )
+    req_model = body.get("model")
+    pref_id = None if (not req_model or req_model in ("local", "tts-1", "tts-1-hd", "gpt-4o-mini-tts")) else str(req_model)
+    _ensure_running_audio("tts", pref_id)
+    sid = _parse_sid(body.get("voice"), int(body.get("sid") or 0))
+    speed = float(body.get("speed") or 1.0)
+    try:
+        res = await asyncio.to_thread(audio_runtime.synthesize, txt, sid, speed)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": {"message": str(exc), "type": "server_error"}},
+        ) from exc
+    return FileResponse(res["path"], media_type="audio/wav", filename=res["filename"])
+
+
+@app.post("/v1/audio/transcriptions")
+async def v1_audio_transcriptions(
+    request: Request,
+    file: UploadFile = File(...),
+    model: str = Form("local"),
+):
+    _authenticate_v1(request)
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": "file is empty", "type": "invalid_request_error"}},
+        )
+    pref_id = None if model in ("local", "whisper-1", "gpt-4o-transcribe") else model
+    _ensure_running_audio("asr", pref_id)
+    try:
+        res = await asyncio.to_thread(audio_runtime.transcribe, raw, file.filename or "audio.wav")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": {"message": str(exc), "type": "server_error"}},
+        ) from exc
+    return {"text": res["text"]}
 
 
 @app.api_route("/api/hello", methods=["GET", "HEAD"])

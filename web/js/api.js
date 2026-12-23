@@ -44,10 +44,10 @@ export const api = {
     });
   },
 
-  async stopModel(category = 'all') {
+  async stopModel(category = 'all', modelId = null) {
     const res = await request('/api/models/stop', {
       method: 'POST',
-      body: JSON.stringify({ category })
+      body: JSON.stringify({ category, modelId })
     });
     return res.snapshot;
   },
@@ -178,11 +178,55 @@ export const api = {
     });
   },
 
+  installAudioRuntime(backend) {
+    return request('/api/audio-runtime/install', {
+      method: 'POST',
+      body: JSON.stringify({ backend: backend || null })
+    });
+  },
+
   generateImage({ prompt, size }) {
     return request('/api/images/generate', {
       method: 'POST',
       body: JSON.stringify({ prompt, size })
     });
+  },
+
+  generateVideo({ prompt, video_frames }) {
+    return request('/api/videos/generate', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, video_frames })
+    });
+  },
+
+  synthesizeSpeech({ text, sid = 0, speed = 1.0 }) {
+    return request('/api/audio/speech', {
+      method: 'POST',
+      body: JSON.stringify({ input: text, sid, speed })
+    });
+  },
+
+  async transcribeAudio(file) {
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'audio.wav');
+    const res = await fetch('/api/audio/transcribe', {
+      method: 'POST',
+      body: fd
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      const msg =
+        (data && (typeof data.detail === 'string' ? data.detail : data.detail?.error?.message)) ||
+        `识别失败 (${res.status})`;
+      throw new Error(msg);
+    }
+    return data;
   },
 
   async updateGatewaySettings(patch) {

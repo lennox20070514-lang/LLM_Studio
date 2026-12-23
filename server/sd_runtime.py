@@ -1,4 +1,4 @@
-"""stable-diffusion.cpp (sd-server.exe) process manager, image bundle discovery & generation proxy."""
+"""stable-diffusion.cpp (sd-server.exe) process manager, image & video bundle discovery & generation proxy."""
 
 from __future__ import annotations
 
@@ -14,7 +14,14 @@ from typing import Any
 
 import httpx
 
-from server.paths import DEFAULT_IMAGE_DIR, IMAGES_OUT_DIR, SD_LOG, SD_SERVER_BIN
+from server.paths import (
+    DEFAULT_IMAGE_DIR,
+    DEFAULT_VIDEO_DIR,
+    IMAGES_OUT_DIR,
+    SD_LOG,
+    SD_SERVER_BIN,
+    VIDEOS_OUT_DIR,
+)
 
 SD_INTERNAL_HOST = "127.0.0.1"
 SD_INTERNAL_PORT = 18081
@@ -59,6 +66,78 @@ IMAGE_BUNDLES: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "flux-2-klein-4b",
+        "name": "FLUX.2 Klein 4B",
+        "author": "black-forest-labs / unsloth",
+        "vramGb": 4.6,
+        "sizeGb": 4.81,
+        "estMetric": "~3s/图",
+        "defaultSize": "1024x1024",
+        "steps": 4,
+        "cfgScale": 1.0,
+        "samplingMethod": "euler",
+        "offloadToCpu": True,
+        "files": [
+            {
+                "slot": "diffusion_model",
+                "subdir": "diffusion",
+                "repo": "unsloth/FLUX.2-klein-4B-GGUF",
+                "file": "flux-2-klein-4b-Q4_0.gguf",
+                "sizeGb": 2.29,
+            },
+            {
+                "slot": "llm",
+                "subdir": "encoders",
+                "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+                "file": "Qwen3-4B-Instruct-2507-Q4_0.gguf",
+                "sizeGb": 2.21,
+            },
+            {
+                "slot": "vae",
+                "subdir": "vae",
+                "repo": "Comfy-Org/flux2-dev",
+                "file": "split_files/vae/flux2-vae.safetensors",
+                "sizeGb": 0.31,
+            },
+        ],
+    },
+    {
+        "id": "z-image-turbo-q8",
+        "name": "Z-Image-Turbo Q8 高画质",
+        "author": "Tongyi / leejet",
+        "vramGb": 8.2,
+        "sizeGb": 8.65,
+        "estMetric": "~7s/图",
+        "defaultSize": "1024x1024",
+        "steps": 9,
+        "cfgScale": 1.0,
+        "samplingMethod": "euler",
+        "offloadToCpu": True,
+        "files": [
+            {
+                "slot": "diffusion_model",
+                "subdir": "diffusion",
+                "repo": "leejet/Z-Image-Turbo-GGUF",
+                "file": "z_image_turbo-Q8_0.gguf",
+                "sizeGb": 6.13,
+            },
+            {
+                "slot": "llm",
+                "subdir": "encoders",
+                "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+                "file": "Qwen3-4B-Instruct-2507-Q4_0.gguf",
+                "sizeGb": 2.21,
+            },
+            {
+                "slot": "vae",
+                "subdir": "vae",
+                "repo": "black-forest-labs/FLUX.1-schnell",
+                "file": "ae.safetensors",
+                "sizeGb": 0.31,
+            },
+        ],
+    },
+    {
         "id": "flux-schnell",
         "name": "FLUX.1 schnell",
         "author": "black-forest-labs",
@@ -77,6 +156,49 @@ IMAGE_BUNDLES: list[dict[str, Any]] = [
                 "repo": "city96/FLUX.1-schnell-gguf",
                 "file": "flux1-schnell-Q4_0.gguf",
                 "sizeGb": 6.31,
+            },
+            {
+                "slot": "vae",
+                "subdir": "vae",
+                "repo": "black-forest-labs/FLUX.1-schnell",
+                "file": "ae.safetensors",
+                "sizeGb": 0.31,
+            },
+            {
+                "slot": "clip_l",
+                "subdir": "encoders",
+                "repo": "comfyanonymous/flux_text_encoders",
+                "file": "clip_l.safetensors",
+                "sizeGb": 0.23,
+            },
+            {
+                "slot": "t5xxl",
+                "subdir": "encoders",
+                "repo": "city96/t5-v1_1-xxl-encoder-gguf",
+                "file": "t5-v1_1-xxl-encoder-Q4_K_M.gguf",
+                "sizeGb": 2.70,
+            },
+        ],
+    },
+    {
+        "id": "flux-dev",
+        "name": "FLUX.1 dev 精绘",
+        "author": "black-forest-labs",
+        "vramGb": 8.6,
+        "sizeGb": 9.56,
+        "estMetric": "~18s/图",
+        "defaultSize": "1024x1024",
+        "steps": 20,
+        "cfgScale": 1.0,
+        "samplingMethod": "euler",
+        "offloadToCpu": True,
+        "files": [
+            {
+                "slot": "diffusion_model",
+                "subdir": "diffusion",
+                "repo": "city96/FLUX.1-dev-gguf",
+                "file": "flux1-dev-Q4_0.gguf",
+                "sizeGb": 6.32,
             },
             {
                 "slot": "vae",
@@ -162,17 +284,145 @@ IMAGE_BUNDLES: list[dict[str, Any]] = [
     },
 ]
 
+# Verified one-click ready-to-run video model bundles (Wan 2.1 / 2.2 on sd-server.exe)
+VIDEO_BUNDLES: list[dict[str, Any]] = [
+    {
+        "id": "wan-2.2-5b",
+        "name": "Wan 2.2 TI2V 5B",
+        "author": "Wan-AI / unsloth",
+        "vramGb": 8.5,
+        "sizeGb": 7.91,
+        "estMetric": "~45s/段 · 480P",
+        "defaultWidth": 832,
+        "defaultHeight": 480,
+        "videoFrames": 33,
+        "fps": 16,
+        "steps": 20,
+        "cfgScale": 5.0,
+        "samplingMethod": "euler",
+        "flowShift": 5.0,
+        "offloadToCpu": True,
+        "vaeTiling": True,
+        "files": [
+            {
+                "slot": "diffusion_model",
+                "subdir": "diffusion",
+                "repo": "unsloth/Wan2.2-TI2V-5B-GGUF",
+                "file": "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+                "sizeGb": 3.20,
+            },
+            {
+                "slot": "t5xxl",
+                "subdir": "encoders",
+                "repo": "city96/umt5-xxl-encoder-gguf",
+                "file": "umt5-xxl-encoder-Q4_K_M.gguf",
+                "sizeGb": 3.40,
+            },
+            {
+                "slot": "vae",
+                "subdir": "vae",
+                "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+                "file": "split_files/vae/wan2.2_vae.safetensors",
+                "sizeGb": 1.31,
+            },
+        ],
+    },
+    {
+        "id": "wan-2.1-1.3b",
+        "name": "Wan 2.1 T2V 1.3B 轻量",
+        "author": "Wan-AI / Comfy-Org",
+        "vramGb": 6.2,
+        "sizeGb": 6.28,
+        "estMetric": "~25s/段 · 480P",
+        "defaultWidth": 832,
+        "defaultHeight": 480,
+        "videoFrames": 33,
+        "fps": 16,
+        "steps": 20,
+        "cfgScale": 6.0,
+        "samplingMethod": "euler",
+        "flowShift": 8.0,
+        "offloadToCpu": True,
+        "vaeTiling": True,
+        "files": [
+            {
+                "slot": "diffusion_model",
+                "subdir": "diffusion",
+                "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+                "file": "split_files/diffusion_models/wan2.1_t2v_1.3B_bf16.safetensors",
+                "sizeGb": 2.64,
+            },
+            {
+                "slot": "t5xxl",
+                "subdir": "encoders",
+                "repo": "city96/umt5-xxl-encoder-gguf",
+                "file": "umt5-xxl-encoder-Q4_K_M.gguf",
+                "sizeGb": 3.40,
+            },
+            {
+                "slot": "vae",
+                "subdir": "vae",
+                "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+                "file": "split_files/vae/wan_2.1_vae.safetensors",
+                "sizeGb": 0.24,
+            },
+        ],
+    },
+    {
+        "id": "wan-2.1-14b",
+        "name": "Wan 2.1 T2V 14B 旗舰",
+        "author": "Wan-AI / city96",
+        "vramGb": 10.8,
+        "sizeGb": 12.05,
+        "estMetric": "~90s/段 · 480P",
+        "defaultWidth": 832,
+        "defaultHeight": 480,
+        "videoFrames": 33,
+        "fps": 16,
+        "steps": 20,
+        "cfgScale": 6.0,
+        "samplingMethod": "euler",
+        "flowShift": 8.0,
+        "offloadToCpu": True,
+        "vaeTiling": True,
+        "files": [
+            {
+                "slot": "diffusion_model",
+                "subdir": "diffusion",
+                "repo": "city96/Wan2.1-T2V-14B-gguf",
+                "file": "wan2.1-t2v-14b-Q4_0.gguf",
+                "sizeGb": 8.41,
+            },
+            {
+                "slot": "t5xxl",
+                "subdir": "encoders",
+                "repo": "city96/umt5-xxl-encoder-gguf",
+                "file": "umt5-xxl-encoder-Q4_K_M.gguf",
+                "sizeGb": 3.40,
+            },
+            {
+                "slot": "vae",
+                "subdir": "vae",
+                "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+                "file": "split_files/vae/wan_2.1_vae.safetensors",
+                "sizeGb": 0.24,
+            },
+        ],
+    },
+]
+
 IMAGE_BUNDLES_BY_ID: dict[str, dict[str, Any]] = {b["id"]: b for b in IMAGE_BUNDLES}
+VIDEO_BUNDLES_BY_ID: dict[str, dict[str, Any]] = {b["id"]: b for b in VIDEO_BUNDLES}
 
 
-def resolve_bundle_file_path(image_root: Path, fspec: dict[str, Any]) -> Path:
-    return image_root / fspec["subdir"] / Path(fspec["file"]).name
+def resolve_bundle_file_path(modality_root: Path, fspec: dict[str, Any]) -> Path:
+    return modality_root / fspec["subdir"] / Path(fspec["file"]).name
 
 
-def _image_roots(extra_download_dir: str | None = None) -> list[Path]:
-    roots: list[Path] = [DEFAULT_IMAGE_DIR]
+def _modality_roots(default_dir: Path, subdir: str, extra_download_dir: str | None = None) -> list[Path]:
+    roots: list[Path] = [default_dir]
     if extra_download_dir:
-        cand = Path(extra_download_dir) / "image"
+        cand = Path(extra_download_dir) / subdir
         if cand not in roots:
             roots.append(cand)
     return roots
@@ -180,13 +430,12 @@ def _image_roots(extra_download_dir: str | None = None) -> list[Path]:
 
 def discover_image_models(extra_download_dir: str | None = None) -> list[dict[str, Any]]:
     """Discover complete ready-to-run image bundles & standalone checkpoint files."""
-    roots = _image_roots(extra_download_dir)
+    roots = _modality_roots(DEFAULT_IMAGE_DIR, "image", extra_download_dir)
     found: dict[str, dict[str, Any]] = {}
 
     for root in roots:
         if not root.exists():
             continue
-        # 1. Check curated bundles whose required files are all present
         for b in IMAGE_BUNDLES:
             if b["id"] in found:
                 continue
@@ -218,7 +467,6 @@ def discover_image_models(extra_download_dir: str | None = None) -> list[dict[st
                     "primaryPath": slots.get("diffusion_model") or slots.get("model") or "",
                 }
 
-        # 2. Discover any standalone checkpoints dropped into image/checkpoints/
         ckpt_dir = root / "checkpoints"
         known_primary = {m["primaryPath"] for m in found.values()}
         if ckpt_dir.exists():
@@ -250,6 +498,51 @@ def discover_image_models(extra_download_dir: str | None = None) -> list[dict[st
     return list(found.values())
 
 
+def discover_video_models(extra_download_dir: str | None = None) -> list[dict[str, Any]]:
+    """Discover complete ready-to-run video bundles."""
+    roots = _modality_roots(DEFAULT_VIDEO_DIR, "video", extra_download_dir)
+    found: dict[str, dict[str, Any]] = {}
+
+    for root in roots:
+        if not root.exists():
+            continue
+        for b in VIDEO_BUNDLES:
+            if b["id"] in found:
+                continue
+            slots: dict[str, str] = {}
+            total_bytes = 0
+            all_present = True
+            for fs in b["files"]:
+                fp = resolve_bundle_file_path(root, fs)
+                if not fp.exists() or fp.stat().st_size < 1024 * 1024:
+                    all_present = False
+                    break
+                slots[fs["slot"]] = str(fp.resolve())
+                total_bytes += fp.stat().st_size
+            if all_present:
+                found[b["id"]] = {
+                    "id": b["id"],
+                    "category": "video",
+                    "name": b["name"],
+                    "vramGb": b["vramGb"],
+                    "sizeGb": round(total_bytes / (1024**3), 2),
+                    "estMetric": b["estMetric"],
+                    "defaultWidth": b.get("defaultWidth", 832),
+                    "defaultHeight": b.get("defaultHeight", 480),
+                    "videoFrames": b.get("videoFrames", 33),
+                    "fps": b.get("fps", 16),
+                    "steps": b.get("steps", 20),
+                    "cfgScale": b.get("cfgScale", 5.0),
+                    "samplingMethod": b.get("samplingMethod", "euler"),
+                    "flowShift": b.get("flowShift", 5.0),
+                    "offloadToCpu": b.get("offloadToCpu", True),
+                    "vaeTiling": b.get("vaeTiling", True),
+                    "slots": slots,
+                    "primaryPath": slots.get("diffusion_model") or slots.get("model") or "",
+                }
+    return list(found.values())
+
+
 class SdRuntime:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -257,6 +550,7 @@ class SdRuntime:
         self._log_handle = None
         self.active_model_id: str | None = None
         self.active_model_name: str | None = None
+        self.active_category: str | None = None  # "image" | "video"
         self.active_model_cfg: dict[str, Any] | None = None
         atexit.register(self.stop)
 
@@ -269,6 +563,7 @@ class SdRuntime:
         if self.active_model_id and not self.is_alive():
             self.active_model_id = None
             self.active_model_name = None
+            self.active_category = None
             self.active_model_cfg = None
         return []
 
@@ -290,6 +585,7 @@ class SdRuntime:
             self._log_handle = None
         self.active_model_id = None
         self.active_model_name = None
+        self.active_category = None
         self.active_model_cfg = None
 
     def stop(self) -> None:
@@ -322,10 +618,12 @@ class SdRuntime:
 
     def start(self, model: dict[str, Any]) -> None:
         if not SD_SERVER_BIN.exists():
-            raise RuntimeError("尚未安装图像推理内核（stable-diffusion.cpp），请先在图像页点击一键安装")
+            raise RuntimeError("尚未安装图像/视频推理内核（stable-diffusion.cpp），请先在页面顶部点击一键安装")
         slots: dict[str, str] = model.get("slots") or {}
         if not slots:
             raise RuntimeError("模型权重文件不完整，请重新下载")
+
+        is_video = model.get("category") == "video"
 
         with self._lock:
             self._kill_locked()
@@ -356,6 +654,10 @@ class SdRuntime:
             cmd += ["--attn-type", "off,diffusion=flash"]
             if model.get("offloadToCpu", True):
                 cmd += ["--offload-to-cpu"]
+            if model.get("vaeTiling") or is_video:
+                cmd += ["--vae-tiling"]
+            if is_video:
+                cmd += ["--temporal-tiling"]
             if model.get("cfgScale") is not None:
                 cmd += ["--cfg-scale", str(model["cfgScale"])]
             if model.get("steps") is not None:
@@ -364,6 +666,10 @@ class SdRuntime:
                 cmd += ["--sampling-method", str(model["samplingMethod"])]
             if model.get("flowShift") is not None:
                 cmd += ["--flow-shift", str(model["flowShift"])]
+            if is_video and model.get("videoFrames"):
+                cmd += ["--video-frames", str(model["videoFrames"])]
+            if is_video and model.get("fps"):
+                cmd += ["--fps", str(model["fps"])]
 
             self._proc = subprocess.Popen(
                 cmd,
@@ -374,9 +680,10 @@ class SdRuntime:
             )
             self.active_model_id = model["id"]
             self.active_model_name = model["name"]
+            self.active_category = "video" if is_video else "image"
             self.active_model_cfg = model
 
-        deadline = time.time() + 90.0
+        deadline = time.time() + 120.0
         with httpx.Client(timeout=3.0, trust_env=False) as client:
             while time.time() < deadline:
                 if not self.is_alive():
@@ -392,7 +699,7 @@ class SdRuntime:
                 time.sleep(0.35)
 
         self.stop()
-        raise RuntimeError("sd-server 启动超时（90s），请检查显存或日志")
+        raise RuntimeError("sd-server 启动超时（120s），请检查显存或日志")
 
     def get_log_tail(self, lines: int = 80) -> str:
         try:
@@ -411,7 +718,7 @@ class SdRuntime:
         cfg_scale: float | None = None,
         seed: int | None = None,
     ) -> dict[str, Any]:
-        if not self.is_alive() or not self.active_model_cfg:
+        if not self.is_alive() or not self.active_model_cfg or self.active_category != "image":
             raise RuntimeError("请先启用一个图像模型")
 
         cfg = self.active_model_cfg
@@ -469,4 +776,118 @@ class SdRuntime:
             "size": use_size,
             "elapsedSec": elapsed_s,
             "data": out_items,
+        }
+
+    def generate_video(
+        self,
+        prompt: str,
+        width: int | None = None,
+        height: int | None = None,
+        video_frames: int | None = None,
+        fps: int | None = None,
+        negative_prompt: str = "",
+        steps: int | None = None,
+        cfg_scale: float | None = None,
+        seed: int | None = None,
+        output_format: str = "webm",
+    ) -> dict[str, Any]:
+        if not self.is_alive() or not self.active_model_cfg or self.active_category != "video":
+            raise RuntimeError("请先启用一个视频模型")
+
+        cfg = self.active_model_cfg
+        use_w = int(width or cfg.get("defaultWidth") or 832)
+        use_h = int(height or cfg.get("defaultHeight") or 480)
+        use_frames = max(5, min(129, int(video_frames or cfg.get("videoFrames") or 33)))
+        use_fps = max(8, min(30, int(fps or cfg.get("fps") or 16)))
+        use_steps = int(steps or cfg.get("steps") or 20)
+        use_cfg = float(cfg_scale if cfg_scale is not None else (cfg.get("cfgScale") or 5.0))
+        use_fmt = output_format if output_format in ("webm", "avi", "webp") else "webm"
+
+        sample_params: dict[str, Any] = {
+            "sample_steps": use_steps,
+            "guidance": {"txt_cfg": use_cfg},
+        }
+        if cfg.get("samplingMethod"):
+            sample_params["sample_method"] = str(cfg["samplingMethod"])
+        if cfg.get("flowShift") is not None:
+            sample_params["flow_shift"] = float(cfg["flowShift"])
+
+        payload: dict[str, Any] = {
+            "prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "width": use_w,
+            "height": use_h,
+            "video_frames": use_frames,
+            "fps": use_fps,
+            "seed": int(seed) if seed is not None else -1,
+            "output_format": use_fmt,
+            "sample_params": sample_params,
+        }
+
+        t0 = time.perf_counter()
+        with httpx.Client(timeout=60.0, trust_env=False) as client:
+            resp = client.post(f"{SD_INTERNAL_BASE}/sdcpp/v1/vid_gen", json=payload)
+            if resp.status_code not in (200, 202):
+                raise RuntimeError(f"视频生成任务提交失败 ({resp.status_code}): {resp.text[:300]}")
+            job = resp.json()
+            job_id = job.get("id")
+            poll_url = job.get("poll_url") or (f"/sdcpp/v1/jobs/{job_id}" if job_id else "")
+            if not poll_url:
+                raise RuntimeError("sd-server 未返回视频任务 ID")
+
+            deadline = time.time() + 900.0
+            while job.get("status") not in ("completed", "failed", "cancelled"):
+                if not self.is_alive():
+                    raise RuntimeError("sd-server 进程意外退出，请检查显存或日志")
+                if time.time() > deadline:
+                    raise RuntimeError("视频生成超时（15 分钟）")
+                time.sleep(1.0)
+                pr = client.get(f"{SD_INTERNAL_BASE}{poll_url}")
+                if pr.status_code != 200:
+                    raise RuntimeError(f"查询视频任务失败 ({pr.status_code}): {pr.text[:240]}")
+                job = pr.json()
+
+        if job.get("status") != "completed":
+            err_msg = (job.get("error") or {}).get("message") if isinstance(job.get("error"), dict) else str(job.get("error") or "")
+            raise RuntimeError(f"视频生成失败: {err_msg or job.get('status')}")
+
+        result = job.get("result") or {}
+        b64 = result.get("b64_json") or ""
+        if not b64 and isinstance(result.get("data"), list) and result["data"]:
+            b64 = result["data"][0].get("b64_json") or ""
+        if not b64:
+            raise RuntimeError("视频生成完成但未返回媒体数据")
+
+        res_fmt = str(result.get("output_format") or use_fmt).lower()
+        mime_map = {
+            "webm": ("video/webm", ".webm"),
+            "mp4": ("video/mp4", ".mp4"),
+            "avi": ("video/x-msvideo", ".avi"),
+            "webp": ("image/webp", ".webp"),
+        }
+        mime_type, ext = mime_map.get(res_fmt, (result.get("mime_type") or "video/webm", f".{res_fmt or 'webm'}"))
+
+        VIDEOS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = f"{self.active_model_id}_{ts}{ext}"
+        (VIDEOS_OUT_DIR / fname).write_bytes(base64.b64decode(b64))
+        elapsed_s = round(time.perf_counter() - t0, 2)
+
+        return {
+            "created": int(time.time()),
+            "model": self.active_model_id,
+            "modelName": self.active_model_name,
+            "width": use_w,
+            "height": use_h,
+            "videoFrames": use_frames,
+            "fps": use_fps,
+            "elapsedSec": elapsed_s,
+            "data": [
+                {
+                    "b64_json": b64,
+                    "filename": fname,
+                    "mimeType": mime_type,
+                    "url": f"/api/outputs/videos/{fname}",
+                }
+            ],
         }

@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 
-from server.app import GATEWAY_PORT, app, db, register_window_activator, runtime, sd_runtime
+from server.app import GATEWAY_PORT, app, audio_runtime, db, register_window_activator, runtime, sd_runtime
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
 from server.version import APP_ID, APP_NAME
 
@@ -180,6 +180,11 @@ def _run_self_test() -> int:
         lines.append(f"THEME_PALETTE={snap['theme']['palette']}")
         lines.append(f"LOCAL_MODELS={len(snap['models'])}")
         lines.append(f"CATALOG_LLM={len(snap['catalog']['llm'])}")
+        lines.append(f"CATALOG_IMAGE={len(snap['catalog']['image'])}")
+        lines.append(f"CATALOG_VIDEO={len(snap['catalog']['video'])}")
+        lines.append(f"CATALOG_AUDIO={len(snap['catalog']['audio'])}")
+        lines.append(f"SD_RT_INSTALLED={snap['sdRuntime']['installed']}")
+        lines.append(f"AUDIO_RT_INSTALLED={snap['audioRuntime']['installed']}")
         lines.append("SELF_TEST=PASS")
 
     out_log.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -315,6 +320,7 @@ def main(argv: list[str] | None = None) -> None:
         if owns_server:
             runtime.stop()
             sd_runtime.stop()
+            audio_runtime.stop()
             if uv_server is not None:
                 uv_server.should_exit = True
         os._exit(0)
@@ -406,6 +412,7 @@ def main(argv: list[str] | None = None) -> None:
                 active_names.append(runtime.active_model_name)
             if sd_runtime.is_alive() and sd_runtime.active_model_name:
                 active_names.append(sd_runtime.active_model_name)
+            active_names.extend(audio_runtime.get_active_names())
             if active_names:
                 joined = " + ".join(active_names)
                 item_status.Text = f"运行中：{joined}"
@@ -423,6 +430,7 @@ def main(argv: list[str] | None = None) -> None:
             def _stop_all() -> None:
                 runtime.stop()
                 sd_runtime.stop()
+                audio_runtime.stop()
             threading.Thread(target=_stop_all, daemon=True).start()
 
         def on_quit(_sender, _args) -> None:
@@ -485,6 +493,7 @@ def main(argv: list[str] | None = None) -> None:
         if owns_server:
             runtime.stop()
             sd_runtime.stop()
+            audio_runtime.stop()
             if uv_server is not None:
                 uv_server.should_exit = True
             os._exit(0)
