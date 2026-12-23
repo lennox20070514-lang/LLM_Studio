@@ -97,10 +97,42 @@ export const api = {
     });
   },
 
+  pauseDownload(taskId) {
+    return request(`/api/downloads/${encodeURIComponent(taskId)}/pause`, {
+      method: 'POST'
+    });
+  },
+
+  resumeDownload(taskId) {
+    return request(`/api/downloads/${encodeURIComponent(taskId)}/resume`, {
+      method: 'POST'
+    });
+  },
+
   cancelDownload(taskId) {
     return request(`/api/downloads/${encodeURIComponent(taskId)}/cancel`, {
       method: 'POST'
     });
+  },
+
+  getModelQuants(repo) {
+    const params = new URLSearchParams({ repo });
+    return request(`/api/models/quants?${params.toString()}`);
+  },
+
+  openDir(target = 'models', path = null) {
+    return request('/api/system/open-dir', {
+      method: 'POST',
+      body: JSON.stringify({ target, path })
+    });
+  },
+
+  async toggleMinimizeToTray(enabled) {
+    const res = await request('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ minimizeToTray: enabled })
+    });
+    return res.snapshot;
   },
 
   clearDownloads() {

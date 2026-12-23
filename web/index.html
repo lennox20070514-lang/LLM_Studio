@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-palette="ice">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -63,6 +63,11 @@
         <div class="topbar-drag pywebview-drag-region" id="topbar-drag"></div>
 
         <div class="topbar-right">
+          <button class="dl-trigger chat-trigger" id="btn-chat-drawer" title="快速试聊" aria-label="快速试聊">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span class="chat-trigger-label">试聊</span>
+          </button>
+
           <div class="dl-manager-wrap" id="dl-manager-wrap">
             <button class="dl-trigger" id="btn-dl-manager" title="下载管理" aria-label="下载管理">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -362,13 +367,13 @@
             <!-- Collapsible Personalized Palette Drawer -->
             <div class="theme-custom-drawer hidden" id="theme-custom-drawer">
               <div class="palette-grid" id="palette-grid">
-                <button class="palette-chip active" data-palette="warm">
-                  <span class="palette-swatch" style="background:linear-gradient(135deg,#faf9f5 52%,#d97757 52%)"></span>
-                  <span>暖米</span>
-                </button>
-                <button class="palette-chip" data-palette="ice">
+                <button class="palette-chip active" data-palette="ice">
                   <span class="palette-swatch" style="background:linear-gradient(135deg,#f3f7fc 52%,#4c7eb8 52%)"></span>
                   <span>淡蓝</span>
+                </button>
+                <button class="palette-chip" data-palette="warm">
+                  <span class="palette-swatch" style="background:linear-gradient(135deg,#faf9f5 52%,#d97757 52%)"></span>
+                  <span>暖米</span>
                 </button>
                 <button class="palette-chip" data-palette="mist">
                   <span class="palette-swatch" style="background:linear-gradient(135deg,#f5f6f8 52%,#4f5968 52%)"></span>
@@ -401,13 +406,24 @@
               </div>
             </div>
 
+            <div class="setting-row setting-row-sep">
+              <span class="setting-label">关闭窗口时最小化到托盘</span>
+              <button class="switch on" id="toggle-tray" role="switch" aria-checked="true">
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+
             <div class="setting-row setting-row-col">
               <div class="setting-row-top">
                 <span class="setting-label">模型下载路径</span>
-                <button class="btn-ghost btn-xs" id="btn-reset-path">恢复默认</button>
+                <div class="setting-row-btns">
+                  <button class="btn-ghost btn-xs" id="btn-open-path">打开目录</button>
+                  <button class="btn-ghost btn-xs" id="btn-reset-path">恢复默认</button>
+                </div>
               </div>
               <div class="path-input-row">
                 <input type="text" id="input-download-path" class="text-input mono" />
+                <button class="btn-secondary native-only" id="btn-pick-path">浏览</button>
                 <button class="btn-secondary" id="btn-save-path">保存</button>
               </div>
             </div>
@@ -439,10 +455,11 @@
           <div class="card about-card">
             <div class="about-left">
               <span class="about-brand">LLM Studio</span>
-              <span class="badge mono" id="about-version">v0.2.0</span>
+              <span class="badge mono" id="about-version">v0.3.0</span>
               <span class="about-update-note muted-text" id="about-update-note"></span>
             </div>
             <div class="about-actions">
+              <button class="btn-ghost btn-xs" id="btn-open-logs">日志</button>
               <a class="btn-ghost btn-xs link-btn" id="link-github" href="https://github.com/lennox20070514-lang/LLM_Studio" target="_blank" rel="noopener">GitHub</a>
               <button class="btn-secondary btn-xs" id="btn-check-update">检查更新</button>
               <button class="btn-primary btn-xs hidden" id="btn-apply-update">立即更新</button>
@@ -486,6 +503,29 @@
       </div>
     </div>
   </div>
+
+  <!-- Minimal Quick-Chat Test Drawer (ephemeral playground for verifying local model quality) -->
+  <div class="chat-backdrop hidden" id="chat-backdrop"></div>
+  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="快速试聊">
+    <div class="chat-head">
+      <div class="chat-head-left">
+        <span class="pulse-dot" id="chat-status-dot"></span>
+        <span class="chat-model-name" id="chat-model-name">未运行模型</span>
+        <span class="badge mono hidden" id="chat-tps-chip"></span>
+      </div>
+      <div class="chat-head-actions">
+        <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
+        <button class="modal-close" id="btn-chat-close" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="chat-messages" id="chat-messages"></div>
+    <div class="chat-composer">
+      <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="输入测试消息"></textarea>
+      <button class="btn-primary btn-xs chat-send-btn" id="btn-chat-send">发送</button>
+    </div>
+  </aside>
 
   <!-- Toast Feedback -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>

@@ -129,6 +129,32 @@ class LlamaRuntime:
         with self._lock:
             self._kill_locked()
 
+    def _cleanup_stale_port(self) -> None:
+        """If an orphaned llama-server.exe from an earlier crash still holds port 18080, terminate it."""
+        try:
+            with httpx.Client(timeout=1.0, trust_env=False) as client:
+                r = client.get(f"{INTERNAL_BASE}/health")
+                if r.status_code not in (200, 503):
+                    return
+        except Exception:
+            return
+        # Port 18080 is responding while self._proc is not running -> kill orphan llama-server on this port
+        try:
+            ps = (
+                f"Get-CimInstance Win32_Process -Filter \"Name='llama-server.exe'\" "
+                f"| Where-Object {{ $_.CommandLine -like '*--port {INTERNAL_PORT}*' }} "
+                f"| ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                timeout=6,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            time.sleep(0.35)
+        except Exception:
+            pass
+
     def start(self, model: dict[str, Any], ctx_size: int) -> None:
         if not LLAMA_SERVER_BIN.exists():
             raise RuntimeError(f"未找到 llama-server.exe: {LLAMA_SERVER_BIN}")
@@ -138,6 +164,7 @@ class LlamaRuntime:
 
         with self._lock:
             self._kill_locked()
+            self._cleanup_stale_port()
             LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
             self._log_handle = open(LOG_FILE, "w", encoding="utf-8", errors="replace")
 
@@ -206,6 +233,9 @@ class LlamaRuntime:
             return "\n".join(text.splitlines()[-lines:])
         except Exception:
             return ""
+
+    def get_log_tail(self, lines: int = 80) -> str:
+        return self._read_log_tail(lines)
 
     def benchmark(self) -> dict[str, Any]:
         if not self.is_alive() or not self.active_model_id:

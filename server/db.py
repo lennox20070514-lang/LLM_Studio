@@ -62,7 +62,8 @@ class StationDB:
                     tokens INTEGER NOT NULL DEFAULT 0,
                     input_tokens INTEGER NOT NULL DEFAULT 0,
                     cache_tokens INTEGER NOT NULL DEFAULT 0,
-                    output_tokens INTEGER NOT NULL DEFAULT 0
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    last_ctx_size INTEGER
                 );
 
                 CREATE TABLE IF NOT EXISTS usage_events (
@@ -83,17 +84,26 @@ class StationDB:
                 """
             )
 
+            # Auto-migrate existing DBs cleanly
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(model_stats)").fetchall()
+            }
+            if "last_ctx_size" not in cols:
+                conn.execute("ALTER TABLE model_stats ADD COLUMN last_ctx_size INTEGER")
+
             defaults = {
                 "smart_modality": "1",
                 "allow_lan": "0",
+                "minimize_to_tray": "1",
                 "active_mirror": "modelscope",
                 "download_dir": DEFAULT_DOWNLOAD_DIR,
                 "ctx_size": "32768",
                 "thinking": "0",
                 "theme_mode": "light",
-                "theme_palette": "warm",
+                "theme_palette": "ice",
                 "theme_custom_bg": "#f3f7fb",
-                "theme_custom_accent": "#4f7fb8",
+                "theme_custom_accent": "#4c7eb8",
             }
             for k, v in defaults.items():
                 conn.execute(
@@ -124,14 +134,15 @@ class StationDB:
         return {
             "smartModality": raw.get("smart_modality", "1") == "1",
             "allowLan": raw.get("allow_lan", "0") == "1",
+            "minimizeToTray": raw.get("minimize_to_tray", "1") == "1",
             "activeMirror": raw.get("active_mirror", "modelscope"),
             "downloadDir": raw.get("download_dir", DEFAULT_DOWNLOAD_DIR),
             "ctxSize": int(raw.get("ctx_size", "32768")),
             "thinking": raw.get("thinking", "0") == "1",
             "themeMode": raw.get("theme_mode", "light"),
-            "themePalette": raw.get("theme_palette", "warm"),
+            "themePalette": raw.get("theme_palette", "ice"),
             "themeCustomBg": raw.get("theme_custom_bg", "#f3f7fb"),
-            "themeCustomAccent": raw.get("theme_custom_accent", "#4f7fb8"),
+            "themeCustomAccent": raw.get("theme_custom_accent", "#4c7eb8"),
         }
 
     def set_setting(self, key: str, value: str) -> None:
@@ -239,8 +250,28 @@ class StationDB:
                 ),
                 "tokens": r["tokens"],
                 "cacheHit": round(cache_hit, 3),
+                "lastCtxSize": r["last_ctx_size"],
             }
         return out
+
+    def get_model_ctx(self, model_id: str) -> int | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_ctx_size FROM model_stats WHERE model_id=?",
+                (model_id,),
+            ).fetchone()
+        val = row["last_ctx_size"] if row else None
+        return int(val) if val and int(val) >= 1024 else None
+
+    def set_model_ctx(self, model_id: str, ctx_size: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO model_stats(model_id, last_ctx_size) VALUES(?, ?)
+                ON CONFLICT(model_id) DO UPDATE SET last_ctx_size = excluded.last_ctx_size
+                """,
+                (model_id, int(ctx_size)),
+            )
 
     def record_benchmark(
         self, model_id: str, gen_tps: float, prefill_tps: float, ttft_ms: float

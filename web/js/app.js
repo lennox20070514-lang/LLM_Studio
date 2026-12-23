@@ -29,10 +29,17 @@ let isPingingMirrors = false;
 let isCheckingUpdate = false;
 let dlPopoverOpen = false;
 let themeDrawerOpen = false;
+let chatDrawerOpen = false;
+let chatMessages = [];
+let chatStreaming = false;
+let chatAbort = null;
+let chatLastTps = null;
+let openQuantIdx = -1;
+let loadingQuantIdx = -1;
 let confirmCallback = null;
 let themeState = {
   mode: 'light',
-  palette: 'warm',
+  palette: 'ice',
   customBg: '#f3f7fc',
   customAccent: '#4c7eb8'
 };
@@ -152,7 +159,7 @@ function applyThemeState(next, { persist = false } = {}) {
   const root = document.documentElement;
   root.setAttribute('data-theme', themeState.mode);
 
-  if (themeState.palette && themeState.palette !== 'warm' && themeState.palette !== 'custom') {
+  if (themeState.palette && themeState.palette !== 'ice' && themeState.palette !== 'custom') {
     root.setAttribute('data-palette', themeState.palette);
   } else {
     root.removeAttribute('data-palette');
@@ -314,19 +321,24 @@ function renderTopbar() {
   if (updDot) updDot.classList.toggle('on', Boolean(snap.update && snap.update.hasUpdate));
 
   renderDownloadManager();
+  renderChatHeader();
 }
 
 function renderDownloadManager() {
   const queue = snap.downloadQueue || [];
   const activeTasks = queue.filter((t) => t.status === 'downloading');
+  const pausedTasks = queue.filter((t) => t.status === 'paused');
   const trigger = $('#btn-dl-manager');
   const badge = $('#dl-active-badge');
 
   trigger.classList.toggle('open', dlPopoverOpen);
-  trigger.classList.toggle('has-active', activeTasks.length > 0);
+  trigger.classList.toggle('has-active', activeTasks.length > 0 || pausedTasks.length > 0);
   if (activeTasks.length > 0) {
     const avgPct = Math.round(activeTasks.reduce((a, t) => a + (t.pct || 0), 0) / activeTasks.length);
     badge.textContent = activeTasks.length > 1 ? `${activeTasks.length} · ${avgPct}%` : `${avgPct}%`;
+    badge.classList.remove('hidden');
+  } else if (pausedTasks.length > 0) {
+    badge.textContent = `暂停 ${pausedTasks.length}`;
     badge.classList.remove('hidden');
   } else {
     badge.classList.add('hidden');
@@ -345,6 +357,8 @@ function renderDownloadManager() {
   list.innerHTML = queue
     .map((t) => {
       const isActive = t.status === 'downloading';
+      const isPaused = t.status === 'paused';
+      const canPause = t.kind === 'model';
       const spd = t.speedMb > 0 ? `${t.speedMb.toFixed(1)} MB/s` : '';
       const sizeInfo = t.totalMb > 0 ? `${t.downloadedMb || 0}/${t.totalMb} MB` : '';
       const statusText =
@@ -352,28 +366,37 @@ function renderDownloadManager() {
           ? '已完成'
           : t.status === 'cancelled'
           ? '已取消'
+          : t.status === 'paused'
+          ? ['已暂停', sizeInfo].filter(Boolean).join(' · ')
           : t.status === 'error'
           ? `失败：${t.error || ''}`
           : [t.stage || '下载中', sizeInfo, spd].filter(Boolean).join(' · ');
+
+      let rightCtrl = `<span class="badge mono">${t.status === 'done' ? '完成' : t.status === 'cancelled' ? '取消' : '错误'}</span>`;
+      if (isActive) {
+        rightCtrl = `<div class="dl-task-btns">${
+          canPause ? `<button class="dl-pause-btn" data-pause-dl="${t.id}">暂停</button>` : ''
+        }<button class="dl-cancel-btn" data-cancel-dl="${t.id}">取消</button></div>`;
+      } else if (isPaused) {
+        rightCtrl = `<div class="dl-task-btns"><button class="dl-pause-btn" data-resume-dl="${t.id}">继续</button><button class="dl-cancel-btn" data-cancel-dl="${t.id}">取消</button></div>`;
+      } else if (t.status === 'error' && canPause) {
+        rightCtrl = `<div class="dl-task-btns"><button class="dl-pause-btn" data-resume-dl="${t.id}">重试</button><span class="badge mono">错误</span></div>`;
+      }
 
       return `
         <div class="dl-task-row">
           <div class="dl-task-top">
             <span class="dl-task-name" title="${t.name}">${t.name}</span>
-            ${
-              isActive
-                ? `<button class="dl-cancel-btn" data-cancel-dl="${t.id}">取消</button>`
-                : `<span class="badge mono">${t.status === 'done' ? '完成' : t.status === 'cancelled' ? '取消' : '错误'}</span>`
-            }
+            ${rightCtrl}
           </div>
           ${
-            isActive
+            isActive || isPaused
               ? `<div class="dl-bar"><div class="dl-bar-fill" style="width:${t.pct || 0}%"></div></div>`
               : ''
           }
           <div class="dl-task-meta mono">
             <span>${statusText}</span>
-            ${isActive ? `<span>${t.pct || 0}%</span>` : ''}
+            ${isActive || isPaused ? `<span>${t.pct || 0}%</span>` : ''}
           </div>
         </div>
       `;
@@ -384,7 +407,10 @@ function renderDownloadManager() {
 function buildModelCard(m) {
   const isRunning = snap.runningModelIds.includes(m.id) && !busyModelId;
   const isLoading = busyModelId === m.id;
-  const vram = estimateModelVram(m, m.category === 'llm' ? snap.activeConfig.ctxSize : null);
+  const effectiveCtx = m.category === 'llm'
+    ? (isRunning ? snap.activeConfig.ctxSize : (m.ctxSize || m.defaultCtx))
+    : null;
+  const vram = estimateModelVram(m, effectiveCtx);
 
   let speedHtml = '';
   if (m.category === 'llm') {
@@ -812,6 +838,13 @@ function renderStatsView() {
 function renderSettingsView() {
   syncThemeControls();
 
+  const traySw = $('#toggle-tray');
+  if (traySw) {
+    const on = snap.minimizeToTray !== false;
+    traySw.classList.toggle('on', on);
+    traySw.setAttribute('aria-checked', String(on));
+  }
+
   if (document.activeElement !== $('#input-download-path')) {
     $('#input-download-path').value = snap.downloadDir || snap.defaultDownloadDir;
   }
@@ -882,11 +915,20 @@ function renderSettingsView() {
   }
 }
 
+function inferQuantLabel(item) {
+  if (item.quant) return item.quant;
+  const f = item.file || '';
+  const m = f.match(/((?:UD[-_])?(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|MXFP4|FP8|BF16|F16))/i);
+  return m ? m[1].toUpperCase() : '';
+}
+
 function openAddModal(category) {
   clearTimeout(searchTimer);
   searchSeq++;
   activeCategory = category;
   searchResults = null;
+  openQuantIdx = -1;
+  loadingQuantIdx = -1;
   const curated = (snap.catalog && snap.catalog[category]) || [];
   searchNextOffset = curated.length;
   searchHasMore = true;
@@ -907,6 +949,8 @@ function closeAddModal() {
   searchSeq++;
   isSearching = false;
   isLoadingMore = false;
+  openQuantIdx = -1;
+  loadingQuantIdx = -1;
   $('#add-modal').classList.add('hidden');
 }
 
@@ -945,6 +989,7 @@ function renderCatalog() {
     const installed = snap.models.some((m) => m.id === item.id);
     const dlTask = snap.downloads && snap.downloads[item.id];
     const isDownloading = dlTask && dlTask.status === 'downloading';
+    const isPaused = dlTask && dlTask.status === 'paused';
     const isError = dlTask && dlTask.status === 'error';
     const metric = item.estTps ? `~${item.estTps} tok/s` : item.estMetric || '';
     const sizeStr = item.sizeGb ? `${item.sizeGb} GB · ` : '';
@@ -952,21 +997,49 @@ function renderCatalog() {
     const row = document.createElement('div');
     row.className = 'catalog-item';
     const authorTag = item.author ? `<span class="catalog-author mono">${item.author}</span>` : '';
-    row.innerHTML = `
-      <div class="catalog-info">
-        <div class="catalog-name-row">
-          <div class="catalog-name">${item.name}</div>
-          ${authorTag}
-        </div>
-        <div class="catalog-meta mono">${sizeStr}约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
-      </div>
-      ${
-        isDownloading
-          ? `<span class="badge mono">下载中</span>`
-          : installed
-          ? `<span class="badge">已下载</span>`
-          : `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
+    const qLabel = activeCategory === 'llm' && item.repo ? inferQuantLabel(item) : '';
+    const isQuantOpen = openQuantIdx === idx;
+    const quantBtn = qLabel
+      ? `<button class="catalog-quant-btn${isQuantOpen ? ' open' : ''}" data-quant-toggle="${idx}" title="切换量化版本">${qLabel} ▾</button>`
+      : '';
+
+    let quantDrawerHtml = '';
+    if (isQuantOpen) {
+      if (loadingQuantIdx === idx) {
+        quantDrawerHtml = `<div class="quant-picker-row"><span class="muted-text">正在获取量化列表…</span></div>`;
+      } else if (item.quants && item.quants.length) {
+        quantDrawerHtml = `<div class="quant-picker-row">${item.quants
+          .map(
+            (q, qIdx) =>
+              `<button class="quant-opt${q.file === item.file ? ' active' : ''}" data-pick-item="${idx}" data-pick-quant="${qIdx}">${q.quant} · ${q.sizeGb}G</button>`
+          )
+          .join('')}</div>`;
+      } else {
+        quantDrawerHtml = `<div class="quant-picker-row"><span class="muted-text">仅检测到当前单一量化版本</span></div>`;
       }
+    }
+
+    row.innerHTML = `
+      <div class="catalog-item-main">
+        <div class="catalog-info">
+          <div class="catalog-name-row">
+            <div class="catalog-name">${item.name}</div>
+            ${authorTag}
+            ${quantBtn}
+          </div>
+          <div class="catalog-meta mono">${sizeStr}约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
+        </div>
+        ${
+          isDownloading
+            ? `<span class="badge mono">下载中</span>`
+            : isPaused
+            ? `<span class="badge mono">已暂停</span>`
+            : installed
+            ? `<span class="badge">已下载</span>`
+            : `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
+        }
+      </div>
+      ${quantDrawerHtml}
     `;
     frag.appendChild(row);
   });
@@ -993,6 +1066,174 @@ function renderCatalog() {
 
   list.appendChild(frag);
   list.scrollTop = prevScroll;
+}
+
+/* ---------------- Minimalist Quick-Chat Test Drawer ---------------- */
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderChatHeader() {
+  const activeLlm = snap ? getRunningModels('llm')[0] : null;
+  const dot = $('#chat-status-dot');
+  const nameEl = $('#chat-model-name');
+  const tpsEl = $('#chat-tps-chip');
+  const btn = $('#btn-chat-drawer');
+  if (btn) btn.classList.toggle('open', chatDrawerOpen);
+  if (!dot || !nameEl) return;
+
+  dot.className = 'pulse-dot';
+  if (activeLlm) {
+    dot.classList.add('running');
+    nameEl.textContent = activeLlm.name;
+  } else {
+    nameEl.textContent = '未运行语言模型';
+  }
+  if (tpsEl) {
+    if (chatLastTps && chatLastTps > 0) {
+      tpsEl.textContent = `${chatLastTps.toFixed(1)} tok/s`;
+      tpsEl.classList.remove('hidden');
+    } else {
+      tpsEl.classList.add('hidden');
+    }
+  }
+  const sendBtn = $('#btn-chat-send');
+  if (sendBtn) {
+    sendBtn.textContent = chatStreaming ? '停止' : '发送';
+    sendBtn.disabled = !chatStreaming && !activeLlm;
+  }
+}
+
+function renderChatMessages() {
+  const box = $('#chat-messages');
+  if (!box) return;
+  const activeLlm = snap ? getRunningModels('llm')[0] : null;
+  if (!chatMessages.length) {
+    box.innerHTML = `<div class="chat-empty">${
+      activeLlm ? '输入消息，快速测试当前模型响应' : '请先在「模型」页启用一个语言模型'
+    }</div>`;
+    return;
+  }
+
+  box.innerHTML = chatMessages
+    .map((m) => {
+      if (m.role === 'user') {
+        return `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(m.content)}</div></div>`;
+      }
+      const thinkHtml = m.reasoning
+        ? `<details class="chat-think"${m.streaming && !m.content ? ' open' : ''}><summary>思考过程</summary><div class="chat-think-body">${escapeHtml(m.reasoning)}</div></details>`
+        : '';
+      const body = m.content ? escapeHtml(m.content) : m.streaming ? '…' : '';
+      return `<div class="chat-msg assistant">${thinkHtml}${body ? `<div class="chat-bubble">${body}</div>` : ''}</div>`;
+    })
+    .join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function setChatDrawer(open) {
+  chatDrawerOpen = open;
+  $('#chat-backdrop').classList.toggle('hidden', !open);
+  $('#chat-drawer').classList.toggle('hidden', !open);
+  renderChatHeader();
+  if (open) {
+    renderChatMessages();
+    setTimeout(() => $('#chat-input')?.focus(), 50);
+  }
+}
+
+async function sendQuickChat() {
+  if (chatStreaming) {
+    if (chatAbort) chatAbort.abort();
+    return;
+  }
+  const activeLlm = getRunningModels('llm')[0];
+  if (!activeLlm) {
+    showToast('请先启用一个语言模型');
+    return;
+  }
+  const inp = $('#chat-input');
+  const text = (inp.value || '').trim();
+  if (!text) return;
+
+  inp.value = '';
+  inp.style.height = '';
+  chatMessages.push({ role: 'user', content: text });
+  const assistantMsg = { role: 'assistant', content: '', reasoning: '', streaming: true };
+  chatMessages.push(assistantMsg);
+  chatStreaming = true;
+  chatAbort = new AbortController();
+  renderChatHeader();
+  renderChatMessages();
+
+  const t0 = performance.now();
+  let tokEstimate = 0;
+
+  try {
+    const apiMessages = chatMessages
+      .slice(0, -1)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const res = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: apiMessages }),
+      signal: chatAbort.signal
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(errText || `HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+        try {
+          const obj = JSON.parse(line.slice(6));
+          const delta = obj.choices?.[0]?.delta || {};
+          if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            assistantMsg.reasoning += delta.reasoning_content;
+            tokEstimate++;
+          }
+          if (typeof delta.content === 'string' && delta.content) {
+            assistantMsg.content += delta.content;
+            tokEstimate++;
+          }
+          if (obj.timings?.predicted_per_second > 0) {
+            chatLastTps = Number(obj.timings.predicted_per_second);
+          }
+        } catch {
+          // ignore partial SSE chunks
+        }
+      }
+      renderChatMessages();
+    }
+    if (!chatLastTps && tokEstimate > 0) {
+      const sec = Math.max(0.1, (performance.now() - t0) / 1000);
+      chatLastTps = tokEstimate / sec;
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      assistantMsg.content = assistantMsg.content || `请求失败：${err.message}`;
+    }
+  } finally {
+    assistantMsg.streaming = false;
+    chatStreaming = false;
+    chatAbort = null;
+    renderChatHeader();
+    renderChatMessages();
+  }
 }
 
 function renderAll() {
@@ -1038,13 +1279,19 @@ async function handleModelAction(action, id) {
   renderAll();
   try {
     if (action === 'start') {
-      const { swapped, snapshot } = await api.startModel(id);
+      const targetModel = snap.models.find((x) => x.id === id);
+      const targetCtx = targetModel ? (targetModel.ctxSize || targetModel.defaultCtx) : null;
+      const estVram = targetModel ? estimateModelVram(targetModel, targetCtx) : 0;
+      const { swapped, ctxSize, snapshot } = await api.startModel(id);
       snap = snapshot;
       const m = snap.models.find((x) => x.id === id);
+      const ctxTag = ctxSize ? ` · ${fmtCtxK(ctxSize)}` : '';
       if (swapped.length) {
-        showToast(`${m.name} 已启动（已卸载 ${swapped.join('、')}）`);
+        showToast(`${m.name} 已启动${ctxTag}（已卸载 ${swapped.join('、')}）`);
+      } else if (estVram > snap.hardware.vramTotalGb) {
+        showToast(`${m.name} 已启动${ctxTag}（显存偏紧，可适当调低上下文）`);
       } else {
-        showToast(`${m.name} 已启动`);
+        showToast(`${m.name} 已启动${ctxTag}`);
       }
     } else {
       snap = await api.stopModel();
@@ -1256,6 +1503,53 @@ function bindEvents() {
       loadMoreModels();
       return;
     }
+
+    const qToggle = e.target.closest('[data-quant-toggle]');
+    if (qToggle) {
+      const idx = Number(qToggle.dataset.quantToggle);
+      if (openQuantIdx === idx) {
+        openQuantIdx = -1;
+        renderCatalog();
+        return;
+      }
+      openQuantIdx = idx;
+      const item = getDisplayedCatalog()[idx];
+      if (item && (!item.quants || !item.quants.length) && item.repo) {
+        loadingQuantIdx = idx;
+        renderCatalog();
+        try {
+          const res = await api.getModelQuants(item.repo);
+          item.quants = res.quants || [];
+        } catch {
+          item.quants = [];
+        } finally {
+          if (loadingQuantIdx === idx) loadingQuantIdx = -1;
+          renderCatalog();
+        }
+      } else {
+        renderCatalog();
+      }
+      return;
+    }
+
+    const qPick = e.target.closest('[data-pick-quant]');
+    if (qPick) {
+      const idx = Number(qPick.dataset.pickItem);
+      const qIdx = Number(qPick.dataset.pickQuant);
+      const item = getDisplayedCatalog()[idx];
+      const qObj = item?.quants?.[qIdx];
+      if (item && qObj) {
+        item.file = qObj.file;
+        item.quant = qObj.quant;
+        item.sizeGb = qObj.sizeGb;
+        item.vramGb = qObj.vramGb;
+        item.estTps = qObj.estTps;
+        openQuantIdx = -1;
+        renderCatalog();
+      }
+      return;
+    }
+
     const btn = e.target.closest('button[data-download-idx]');
     if (!btn) return;
     const item = getDisplayedCatalog()[Number(btn.dataset.downloadIdx)];
@@ -1402,6 +1696,30 @@ function bindEvents() {
   });
 
   $('#dl-task-list').addEventListener('click', async (e) => {
+    const pauseBtn = e.target.closest('[data-pause-dl]');
+    if (pauseBtn) {
+      try {
+        const res = await api.pauseDownload(pauseBtn.dataset.pauseDl);
+        snap = res.snapshot;
+        renderAll();
+        showToast('已暂停下载（保留进度）');
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const resumeBtn = e.target.closest('[data-resume-dl]');
+    if (resumeBtn) {
+      try {
+        const res = await api.resumeDownload(resumeBtn.dataset.resumeDl);
+        snap = res.snapshot;
+        renderAll();
+        showToast('已继续下载');
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
     const btn = e.target.closest('[data-cancel-dl]');
     if (!btn) return;
     try {
@@ -1412,6 +1730,30 @@ function bindEvents() {
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  // Quick-Chat Drawer events
+  $('#btn-chat-drawer').addEventListener('click', () => setChatDrawer(!chatDrawerOpen));
+  $('#btn-chat-close').addEventListener('click', () => setChatDrawer(false));
+  $('#chat-backdrop').addEventListener('click', () => setChatDrawer(false));
+  $('#btn-chat-clear').addEventListener('click', () => {
+    if (chatStreaming && chatAbort) chatAbort.abort();
+    chatMessages = [];
+    chatLastTps = null;
+    renderChatHeader();
+    renderChatMessages();
+  });
+  $('#btn-chat-send').addEventListener('click', sendQuickChat);
+  $('#chat-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendQuickChat();
+    }
+  });
+  $('#chat-input').addEventListener('input', (e) => {
+    const el = e.target;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(120, el.scrollHeight)}px`;
   });
 
   // GitHub Auto-Update actions
@@ -1615,10 +1957,44 @@ function bindEvents() {
 
   $('#btn-reset-theme').addEventListener('click', () => {
     applyThemeState(
-      { palette: 'warm', customBg: '#f3f7fc', customAccent: '#4c7eb8' },
+      { palette: 'ice', customBg: '#f3f7fc', customAccent: '#4c7eb8' },
       { persist: true }
     );
-    showToast('已恢复默认配色');
+    showToast('已恢复默认淡蓝配色');
+  });
+
+  $('#toggle-tray').addEventListener('click', async () => {
+    const next = !(snap.minimizeToTray !== false);
+    snap = await api.toggleMinimizeToTray(next);
+    renderSettingsView();
+    showToast(next ? '关闭窗口时将最小化到系统托盘' : '关闭窗口时将直接退出');
+  });
+
+  $('#btn-pick-path').addEventListener('click', async () => {
+    if (!window.pywebview?.api?.pick_folder) return;
+    const chosen = await window.pywebview.api.pick_folder($('#input-download-path').value);
+    if (chosen) {
+      $('#input-download-path').value = chosen;
+      snap = await api.updateDownloadDir(chosen);
+      renderAll();
+      showToast('下载路径已更新');
+    }
+  });
+
+  $('#btn-open-path').addEventListener('click', async () => {
+    try {
+      await api.openDir('models');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  $('#btn-open-logs').addEventListener('click', async () => {
+    try {
+      await api.openDir('logs');
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   $('#btn-save-path').addEventListener('click', async () => {
@@ -1704,10 +2080,10 @@ async function init() {
       applyThemeState(JSON.parse(raw));
     } else {
       const legacy = localStorage.getItem('llm_station_theme') || 'light';
-      applyThemeState({ mode: legacy, palette: 'warm' });
+      applyThemeState({ mode: legacy, palette: 'ice' });
     }
   } catch {
-    applyThemeState({ mode: 'light', palette: 'warm' });
+    applyThemeState({ mode: 'light', palette: 'ice' });
   }
   initNativeWindowControls();
   snap = await api.getSnapshot();

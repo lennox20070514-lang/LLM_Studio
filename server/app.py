@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 import uvicorn
@@ -27,12 +28,13 @@ from server.downloader import (
     MODEL_CATALOG,
     DownloadManager,
     get_mirrors_with_latency,
+    list_repo_quants,
     probe_all_mirrors,
     probe_mirrors_async,
     search_models_paginated,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
-from server.paths import GATEWAY_LOG, WEB_DIR
+from server.paths import DATA_DIR, GATEWAY_LOG, WEB_DIR
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 from server.runtime_installer import RuntimeInstaller
 from server.updater import AppUpdater
@@ -45,6 +47,13 @@ runtime = LlamaRuntime()
 downloads = DownloadManager()
 runtime_installer = RuntimeInstaller()
 updater = AppUpdater()
+
+_window_activator: Callable[[], bool] | None = None
+
+
+def register_window_activator(cb: Callable[[], bool]) -> None:
+    global _window_activator
+    _window_activator = cb
 
 
 def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "") -> None:
@@ -168,6 +177,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "vramGb": m["vramGb"],
                 "sizeGb": m["sizeGb"],
                 "defaultCtx": m["defaultCtx"],
+                "ctxSize": st.get("lastCtxSize") or m["defaultCtx"],
                 "estTps": m["estTps"],
                 "measuredTps": st.get("measuredTps"),
                 "tokens": st.get("tokens", 0),
@@ -191,6 +201,7 @@ def _build_snapshot() -> dict[str, Any]:
             "allowLan": settings["allowLan"],
         },
         "smartModality": settings["smartModality"],
+        "minimizeToTray": settings["minimizeToTray"],
         "activeMirror": settings["activeMirror"],
         "downloadDir": settings["downloadDir"],
         "defaultDownloadDir": DEFAULT_DOWNLOAD_DIR,
@@ -242,6 +253,18 @@ def api_telemetry():
     }
 
 
+@app.post("/api/downloads/{task_id}/pause")
+def api_pause_download(task_id: str):
+    downloads.pause(task_id)
+    return {"snapshot": _build_snapshot()}
+
+
+@app.post("/api/downloads/{task_id}/resume")
+def api_resume_download(task_id: str):
+    downloads.resume(task_id)
+    return {"snapshot": _build_snapshot()}
+
+
 @app.post("/api/downloads/{task_id}/cancel")
 def api_cancel_download(task_id: str):
     if task_id == "__runtime__":
@@ -251,6 +274,53 @@ def api_cancel_download(task_id: str):
     else:
         downloads.cancel(task_id)
     return {"snapshot": _build_snapshot()}
+
+
+@app.post("/api/window/show")
+def api_window_show():
+    shown = bool(_window_activator and _window_activator())
+    return {"shown": shown}
+
+
+class OpenDirReq(BaseModel):
+    target: str = "models"  # models | logs | custom
+    path: str | None = None
+
+
+@app.post("/api/system/open-dir")
+def api_open_dir(req: OpenDirReq):
+    settings = db.get_settings()
+    if req.target == "logs":
+        p = DATA_DIR / "logs"
+    elif req.target == "custom" and req.path:
+        p = Path(req.path)
+    else:
+        base = Path(settings["downloadDir"])
+        gguf = base / "gguf"
+        p = gguf if gguf.exists() else base
+    p.mkdir(parents=True, exist_ok=True)
+    try:
+        os.startfile(str(p))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"无法打开目录: {exc}") from exc
+    return {"opened": str(p)}
+
+
+@app.get("/api/logs")
+def api_get_logs(lines: int = 80):
+    n = max(10, min(300, int(lines)))
+    gw_tail = ""
+    try:
+        if GATEWAY_LOG.exists():
+            gw_tail = "\n".join(
+                GATEWAY_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+            )
+    except Exception:
+        pass
+    return {
+        "llama": runtime.get_log_tail(n),
+        "gateway": gw_tail,
+    }
 
 
 @app.post("/api/downloads/clear")
@@ -329,14 +399,16 @@ async def api_start_model(req: StartModelReq):
 
     prev_name = runtime.active_model_name if runtime.is_alive() else None
     swapped = [prev_name] if prev_name and prev_name != target["name"] else []
-    ctx = settings["ctxSize"] or target["defaultCtx"]
+    saved_ctx = db.get_model_ctx(target["id"])
+    ctx = saved_ctx or target["defaultCtx"]
+    db.set_setting("ctx_size", str(ctx))
 
     try:
         await asyncio.to_thread(runtime.start, target, ctx)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    return {"swapped": swapped, "snapshot": _build_snapshot()}
+    return {"swapped": swapped, "ctxSize": ctx, "snapshot": _build_snapshot()}
 
 
 @app.post("/api/models/stop")
@@ -356,6 +428,7 @@ async def api_update_context(req: ContextReq):
     db.set_setting("ctx_size", str(req.ctxSize))
 
     if runtime.is_alive() and runtime.active_model_id:
+        db.set_model_ctx(runtime.active_model_id, req.ctxSize)
         settings = db.get_settings()
         discovered = discover_gguf_models(settings["downloadDir"])
         target = next((m for m in discovered if m["id"] == runtime.active_model_id), None)
@@ -416,6 +489,88 @@ async def api_search_models(q: str = "", category: str = "llm", offset: int = 0,
         offset,
         limit,
     )
+
+
+@app.get("/api/models/quants")
+async def api_model_quants(repo: str):
+    if not repo or "/" not in repo:
+        raise HTTPException(status_code=400, detail="无效的仓库名")
+    settings = db.get_settings()
+    quants = await asyncio.to_thread(list_repo_quants, repo.strip(), settings["activeMirror"])
+    return {"repo": repo.strip(), "quants": quants}
+
+
+class QuickChatReq(BaseModel):
+    messages: list[dict[str, Any]]
+    thinking: bool | None = None
+
+
+@app.post("/api/chat/stream")
+async def api_quick_chat_stream(req: QuickChatReq):
+    active_id = _require_running_llm()
+    settings = db.get_settings()
+    think_on = settings["thinking"] if req.thinking is None else bool(req.thinking)
+    payload = {
+        "model": active_id,
+        "messages": req.messages,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "chat_template_kwargs": {"enable_thinking": think_on},
+    }
+
+    t0 = time.perf_counter()
+    client = httpx.AsyncClient(timeout=None, trust_env=False)
+    up_req = client.build_request(
+        "POST",
+        f"{INTERNAL_BASE}/v1/chat/completions",
+        headers={"Content-Type": "application/json"},
+        json=payload,
+    )
+    upstream = await client.send(up_req, stream=True)
+    if upstream.status_code != 200:
+        err_bytes = await upstream.aread()
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(
+            status_code=upstream.status_code,
+            detail=err_bytes.decode("utf-8", errors="replace")[:300],
+        )
+
+    async def stream_gen():
+        first_ms: float | None = None
+        acc_usage: dict[str, Any] = {}
+        acc_timings: dict[str, Any] = {}
+        try:
+            async for line in upstream.aiter_lines():
+                if line.startswith("data: ") and line != "data: [DONE]":
+                    if first_ms is None:
+                        first_ms = (time.perf_counter() - t0) * 1000.0
+                    try:
+                        parsed = json.loads(line[6:])
+                        if isinstance(parsed.get("usage"), dict):
+                            acc_usage.update(parsed["usage"])
+                        if isinstance(parsed.get("timings"), dict):
+                            acc_timings.update(parsed["timings"])
+                    except Exception:
+                        pass
+                yield (line + "\n").encode("utf-8")
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+            elapsed_s = time.perf_counter() - t0
+            if acc_usage or acc_timings:
+                try:
+                    inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
+                        {"usage": acc_usage, "timings": acc_timings},
+                        elapsed_s,
+                        first_ms or elapsed_s * 1000.0,
+                    )
+                    if inp + ca + outp > 0:
+                        db.record_usage(active_id, None, inp, ca, outp, gtps, ptps, ttft)
+                except Exception:
+                    pass
+
+    return StreamingResponse(stream_gen(), media_type="text/event-stream")
 
 
 @app.post("/api/mirrors/ping")
@@ -490,6 +645,7 @@ def api_delete_key(key_id: str):
 class SettingsPatch(BaseModel):
     smartModality: bool | None = None
     allowLan: bool | None = None
+    minimizeToTray: bool | None = None
     activeMirror: str | None = None
     downloadDir: str | None = None
     themeMode: str | None = None
@@ -504,6 +660,8 @@ def api_update_settings(patch: SettingsPatch):
         db.set_setting("smart_modality", "1" if patch.smartModality else "0")
     if patch.allowLan is not None:
         db.set_setting("allow_lan", "1" if patch.allowLan else "0")
+    if patch.minimizeToTray is not None:
+        db.set_setting("minimize_to_tray", "1" if patch.minimizeToTray else "0")
     if patch.activeMirror is not None:
         db.set_setting("active_mirror", patch.activeMirror)
     if patch.downloadDir is not None:
@@ -512,7 +670,7 @@ def api_update_settings(patch: SettingsPatch):
     if patch.themeMode in ("light", "dark"):
         db.set_setting("theme_mode", patch.themeMode)
     if patch.themePalette is not None:
-        db.set_setting("theme_palette", patch.themePalette.strip() or "warm")
+        db.set_setting("theme_palette", patch.themePalette.strip() or "ice")
     if patch.themeCustomBg is not None:
         db.set_setting("theme_custom_bg", patch.themeCustomBg.strip())
     if patch.themeCustomAccent is not None:

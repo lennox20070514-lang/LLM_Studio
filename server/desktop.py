@@ -1,4 +1,4 @@
-"""Native frameless desktop window host for LLM Station (Edge WebView2, single-file ready)."""
+"""Native frameless desktop window host for LLM Studio (Edge WebView2 + WinForms System Tray)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,41 @@ import sys
 import threading
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 import httpx
 import uvicorn
 
-from server.app import GATEWAY_PORT, app, db, runtime
+from server.app import GATEWAY_PORT, app, db, register_window_activator, runtime
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
 from server.version import APP_ID, APP_NAME
+
+_STARTUP_BG_MAP: dict[tuple[str, str], str] = {
+    ("light", "ice"): "#F3F7FC",
+    ("dark", "ice"): "#13171D",
+    ("light", "warm"): "#FAF9F5",
+    ("dark", "warm"): "#191816",
+    ("light", "mist"): "#F5F6F8",
+    ("dark", "mist"): "#151618",
+    ("light", "sage"): "#F3F7F4",
+    ("dark", "sage"): "#131816",
+    ("light", "lavender"): "#F6F4FB",
+    ("dark", "lavender"): "#16141C",
+    ("light", "blush"): "#FAF4F6",
+    ("dark", "blush"): "#1A1517",
+}
+
+
+def _resolve_startup_bg(settings: dict) -> str:
+    mode = settings.get("themeMode", "light")
+    palette = settings.get("themePalette", "ice")
+    if palette == "custom":
+        if mode == "dark":
+            return "#141518"
+        bg = str(settings.get("themeCustomBg") or "#F3F7FC").strip()
+        if len(bg) == 7 and bg.startswith("#"):
+            return bg.upper()
+    return _STARTUP_BG_MAP.get((mode, palette), "#13171D" if mode == "dark" else "#F3F7FC")
 
 
 def _set_app_user_model_id() -> None:
@@ -54,6 +82,21 @@ def _focus_existing_window() -> bool:
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     user32.SetForegroundWindow(hwnd)
     return True
+
+
+def _wake_existing_instance() -> bool:
+    """If another LLM Studio instance is running (even hidden in tray), reveal it and return True."""
+    try:
+        r = httpx.post(
+            f"http://127.0.0.1:{GATEWAY_PORT}/api/window/show",
+            timeout=1.2,
+            trust_env=False,
+        )
+        if r.status_code == 200 and r.json().get("shown"):
+            return True
+    except Exception:
+        pass
+    return _focus_existing_window()
 
 
 def _style_frameless_hwnd(hwnd: int) -> None:
@@ -119,9 +162,9 @@ def _run_self_test() -> int:
     out_log.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         f"FROZEN={FROZEN}",
-        f"WEB_INDEX={ (WEB_DIR / 'index.html').exists() }",
-        f"ICON={ ICON_FILE.exists() }",
-        f"DATA_DIR={ DATA_DIR }",
+        f"WEB_INDEX={(WEB_DIR / 'index.html').exists()}",
+        f"ICON={ICON_FILE.exists()}",
+        f"DATA_DIR={DATA_DIR}",
     ]
     from starlette.testclient import TestClient
 
@@ -134,6 +177,7 @@ def _run_self_test() -> int:
         lines.append(f"GPU={snap['hardware']['gpu']}")
         lines.append(f"RUNTIME_INSTALLED={snap['runtime']['installed']}")
         lines.append(f"RUNTIME_REC={snap['runtime']['recommended']}")
+        lines.append(f"THEME_PALETTE={snap['theme']['palette']}")
         lines.append(f"LOCAL_MODELS={len(snap['models'])}")
         lines.append(f"CATALOG_LLM={len(snap['catalog']['llm'])}")
         lines.append("SELF_TEST=PASS")
@@ -159,16 +203,17 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     _set_app_user_model_id()
-    if _focus_existing_window():
+    if _wake_existing_instance():
         return
 
     import webview
 
+    settings = db.get_settings()
+    startup_bg = _resolve_startup_bg(settings)
     owns_server = False
     uv_server: uvicorn.Server | None = None
 
     if not _is_server_up():
-        settings = db.get_settings()
         host = "0.0.0.0" if settings["allowLan"] else "127.0.0.1"
         config = uvicorn.Config(
             app, host=host, port=GATEWAY_PORT, log_config=None, access_log=False
@@ -185,6 +230,95 @@ def main(argv: list[str] | None = None) -> None:
 
     holder: list = []
     maximized = [False]
+    tray_ref: list = [None]
+    force_quit = [False]
+    shown_tray_tip = [False]
+
+    def dispose_tray() -> None:
+        ni = tray_ref[0]
+        if ni is not None:
+            try:
+                ni.Visible = False
+                ni.Dispose()
+            except Exception:
+                pass
+            tray_ref[0] = None
+
+    def show_from_tray() -> bool:
+        if not holder:
+            return False
+        win_obj = holder[0]
+        try:
+            import System  # type: ignore
+            import System.Windows.Forms as WinForms  # type: ignore
+
+            form = win_obj.native
+
+            def _do_show() -> None:
+                form.ShowInTaskbar = True
+                form.Show()
+                if form.WindowState == WinForms.FormWindowState.Minimized:
+                    form.WindowState = WinForms.FormWindowState.Normal
+                form.Activate()
+                form.TopMost = True
+                form.TopMost = False
+
+            if form.InvokeRequired:
+                form.BeginInvoke(System.Action(_do_show))
+            else:
+                _do_show()
+            return True
+        except Exception:
+            try:
+                win_obj.show()
+                return True
+            except Exception:
+                return False
+
+    def hide_to_tray() -> None:
+        if not holder:
+            return
+        win_obj = holder[0]
+        try:
+            import System  # type: ignore
+
+            form = win_obj.native
+
+            def _do_hide() -> None:
+                form.Hide()
+                form.ShowInTaskbar = False
+                ni = tray_ref[0]
+                if ni is not None and not shown_tray_tip[0]:
+                    shown_tray_tip[0] = True
+                    try:
+                        ni.BalloonTipTitle = APP_NAME
+                        ni.BalloonTipText = "已最小化到系统托盘，本地模型与网关继续在后台运行"
+                        ni.ShowBalloonTip(2600)
+                    except Exception:
+                        pass
+
+            if form.InvokeRequired:
+                form.BeginInvoke(System.Action(_do_hide))
+            else:
+                _do_hide()
+        except Exception:
+            win_obj.hide()
+
+    def quit_app() -> None:
+        force_quit[0] = True
+        dispose_tray()
+        if holder:
+            try:
+                holder[0].destroy()
+            except Exception:
+                pass
+        if owns_server:
+            runtime.stop()
+            if uv_server is not None:
+                uv_server.should_exit = True
+        os._exit(0)
+
+    register_window_activator(show_from_tray)
 
     class WindowApi:
         def minimize(self) -> None:
@@ -202,8 +336,30 @@ def main(argv: list[str] | None = None) -> None:
                 maximized[0] = True
 
         def close(self) -> None:
-            if holder:
-                holder[0].destroy()
+            if db.get_settings().get("minimizeToTray", True) and tray_ref[0] is not None:
+                hide_to_tray()
+            else:
+                quit_app()
+
+        def quit_app(self) -> None:
+            quit_app()
+
+        def pick_folder(self, initial_dir: str = "") -> str:
+            if not holder:
+                return ""
+            try:
+                dialog_type = getattr(
+                    getattr(webview, "FileDialog", webview),
+                    "FOLDER",
+                    getattr(webview, "FOLDER_DIALOG", 20),
+                )
+                start_dir = initial_dir if initial_dir and Path(initial_dir).exists() else str(DATA_DIR)
+                res = holder[0].create_file_dialog(dialog_type, directory=start_dir)
+                if res and len(res) > 0:
+                    return str(res[0])
+            except Exception:
+                pass
+            return ""
 
     win = webview.create_window(
         title=APP_NAME,
@@ -216,22 +372,90 @@ def main(argv: list[str] | None = None) -> None:
         frameless=True,
         easy_drag=False,
         shadow=True,
-        background_color="#FAF9F5",
+        background_color=startup_bg,
         text_select=True,
     )
     holder.append(win)
+
+    def _setup_winforms_tray(form, icon_obj) -> None:
+        import System.Windows.Forms as WinForms  # type: ignore
+
+        ni = WinForms.NotifyIcon()
+        ni.Text = APP_NAME
+        if icon_obj is not None:
+            ni.Icon = icon_obj
+        ni.Visible = True
+
+        menu = WinForms.ContextMenuStrip()
+        item_open = WinForms.ToolStripMenuItem(f"打开 {APP_NAME}")
+        item_status = WinForms.ToolStripMenuItem("状态：待机")
+        item_status.Enabled = False
+        item_stop = WinForms.ToolStripMenuItem("停止模型（释放显存）")
+        item_quit = WinForms.ToolStripMenuItem("彻底退出")
+
+        menu.Items.Add(item_open)
+        menu.Items.Add(item_status)
+        menu.Items.Add(item_stop)
+        menu.Items.Add(WinForms.ToolStripSeparator())
+        menu.Items.Add(item_quit)
+
+        def on_menu_opening(_sender, _args) -> None:
+            if runtime.is_alive() and runtime.active_model_name:
+                item_status.Text = f"运行中：{runtime.active_model_name}"
+                item_stop.Enabled = True
+                ni.Text = f"{APP_NAME} · {runtime.active_model_name}"[:63]
+            else:
+                item_status.Text = "状态：待机"
+                item_stop.Enabled = False
+                ni.Text = f"{APP_NAME} · 待机"
+
+        def on_open(_sender, _args) -> None:
+            show_from_tray()
+
+        def on_stop(_sender, _args) -> None:
+            threading.Thread(target=runtime.stop, daemon=True).start()
+
+        def on_quit(_sender, _args) -> None:
+            quit_app()
+
+        def on_mouse_click(_sender, args) -> None:
+            if args.Button == WinForms.MouseButtons.Left:
+                show_from_tray()
+
+        menu.Opening += on_menu_opening
+        item_open.Click += on_open
+        item_stop.Click += on_stop
+        item_quit.Click += on_quit
+        ni.MouseClick += on_mouse_click
+        ni.DoubleClick += on_open
+        ni.ContextMenuStrip = menu
+        tray_ref[0] = ni
+
+        def on_form_closing(_sender, args) -> None:
+            if not force_quit[0] and db.get_settings().get("minimizeToTray", True):
+                if args.CloseReason == WinForms.CloseReason.UserClosing:
+                    args.Cancel = True
+                    hide_to_tray()
+                    return
+            dispose_tray()
+
+        form.FormClosing += on_form_closing
 
     def on_shown() -> None:
         try:
             hwnd = int(win.native.Handle.ToInt64())
             _style_frameless_hwnd(hwnd)
+            icon_obj = None
             if ICON_FILE.exists():
                 import clr  # type: ignore
 
                 clr.AddReference("System.Drawing")
+                clr.AddReference("System.Windows.Forms")
                 import System.Drawing  # type: ignore
 
-                win.native.Icon = System.Drawing.Icon(str(ICON_FILE))
+                icon_obj = System.Drawing.Icon(str(ICON_FILE))
+                win.native.Icon = icon_obj
+            _setup_winforms_tray(win.native, icon_obj)
         except Exception:
             pass
 
@@ -247,6 +471,7 @@ def main(argv: list[str] | None = None) -> None:
             icon=icon_arg,
         )
     finally:
+        dispose_tray()
         if owns_server:
             runtime.stop()
             if uv_server is not None:

@@ -367,6 +367,132 @@ def _estimate_size_gb_from_name(name: str, filename: str = "") -> float:
     return round(max(0.4, params_b * bpp), 2)
 
 
+_QUANT_ORDER = [
+    "ud-q4_k_xl",
+    "q4_k_m",
+    "q4_k_s",
+    "iq4_xs",
+    "iq4_nl",
+    "q5_k_m",
+    "q5_k_s",
+    "q6_k",
+    "q8_0",
+    "q3_k_m",
+    "q3_k_l",
+    "iq3_m",
+    "q2_k",
+    "mxfp4",
+    "q4_0",
+    "bf16",
+]
+
+
+def _extract_quant_label(filename: str) -> str:
+    stem = Path(filename).stem
+    m = re.search(
+        r"(?:^|[-_.])((?:UD[-_])?(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|MXFP4(?:_[A-Z0-9]+)?|FP8|BF16|F16))$",
+        stem,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        return m.group(1).upper().replace("_", "_")
+    m2 = re.search(
+        r"((?:UD[-_])?(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|MXFP4|FP8|BF16|F16))",
+        stem,
+        flags=re.IGNORECASE,
+    )
+    return m2.group(1).upper() if m2 else "GGUF"
+
+
+def _list_gguf_quants(
+    files: list[dict[str, Any]], short_name: str, allow_subdirs: bool = True
+) -> list[dict[str, Any]]:
+    candidates = []
+    for f in files:
+        name = f.get("Name") or f.get("path") or f.get("rfilename") or ""
+        size = int(f.get("Size") or f.get("size") or 0)
+        low = name.lower()
+        if not low.endswith(".gguf"):
+            continue
+        if "mmproj" in low or "-of-" in low:
+            continue
+        if not allow_subdirs and "/" in name:
+            continue
+        candidates.append({"name": name, "size": size, "is_root": "/" not in name})
+    if not candidates:
+        return []
+    root_only = [c for c in candidates if c["is_root"]]
+    pool = root_only if root_only else candidates
+
+    def _rank(c: dict[str, Any]) -> tuple[int, int]:
+        low = c["name"].lower()
+        for idx, tag in enumerate(_QUANT_ORDER):
+            if tag in low:
+                return (idx, len(c["name"]))
+        return (len(_QUANT_ORDER), len(c["name"]))
+
+    pool.sort(key=_rank)
+    out: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    for c in pool:
+        label = _extract_quant_label(c["name"])
+        if label in seen_labels:
+            continue
+        seen_labels.add(label)
+        size_gb = (
+            round(c["size"] / (1024**3), 2)
+            if c["size"] > 0
+            else _estimate_size_gb_from_name(short_name, c["name"])
+        )
+        out.append(
+            {
+                "quant": label,
+                "file": c["name"],
+                "sizeGb": size_gb,
+                "vramGb": round(size_gb + 0.85, 1),
+                "estTps": _est_tps_from_gb(size_gb),
+            }
+        )
+        if len(out) >= 10:
+            break
+    return out
+
+
+def list_repo_quants(repo: str, mirror_id: str = "modelscope") -> list[dict[str, Any]]:
+    order = (
+        ["hf-mirror", "huggingface", "modelscope"]
+        if mirror_id != "huggingface"
+        else ["huggingface", "hf-mirror", "modelscope"]
+    )
+    short_name = re.sub(r"[-_]?GGUF$", "", repo.split("/")[-1], flags=re.IGNORECASE)
+    with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+        for src in order:
+            try:
+                if src == "modelscope":
+                    r = client.get(
+                        f"https://modelscope.cn/api/v1/models/{repo}/repo/files?Revision=master&Recursive=True",
+                        headers={"User-Agent": USER_AGENT},
+                    )
+                    if r.status_code != 200:
+                        continue
+                    files = r.json().get("Data", {}).get("Files") or []
+                else:
+                    base = "https://hf-mirror.com" if src == "hf-mirror" else "https://huggingface.co"
+                    r = client.get(
+                        f"{base}/api/models/{repo}/tree/main",
+                        headers={"User-Agent": USER_AGENT},
+                    )
+                    if r.status_code != 200:
+                        continue
+                    files = r.json() if isinstance(r.json(), list) else []
+                quants = _list_gguf_quants(files, short_name, allow_subdirs=True)
+                if quants:
+                    return quants
+            except Exception:
+                continue
+    return []
+
+
 def _pick_best_gguf(files: list[dict[str, Any]], allow_subdirs: bool = True) -> dict[str, Any] | None:
     candidates = []
     for f in files:
@@ -439,6 +565,7 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
                         if pick["size"] > 0
                         else _estimate_size_gb_from_name(short_name, pick["name"])
                     )
+                    quants = _list_gguf_quants(files, short_name, allow_subdirs=True)
                     mid = re.sub(r"[^a-zA-Z0-9._-]+", "-", short_name).lower()
                     return {
                         "id": mid,
@@ -446,6 +573,8 @@ def _inspect_repo_gguf(repo: str, mirror_id: str) -> dict[str, Any] | None:
                         "author": author,
                         "repo": repo,
                         "file": pick["name"],
+                        "quant": _extract_quant_label(pick["name"]),
+                        "quants": quants,
                         "sizeGb": size_gb,
                         "vramGb": round(size_gb + 0.85, 1),
                         "estTps": _est_tps_from_gb(size_gb),
@@ -572,7 +701,8 @@ def _parse_llm_rows(
         ptag = (row.get("pipeline_tag") or "").lower()
         if ptag in _NON_LLM_PIPELINES:
             continue
-        pick = _pick_best_gguf(row.get("siblings") or [], allow_subdirs=True)
+        siblings = row.get("siblings") or []
+        pick = _pick_best_gguf(siblings, allow_subdirs=True)
         if not pick:
             continue
         seen_repos.add(rid.lower())
@@ -580,6 +710,7 @@ def _parse_llm_rows(
         short_name = rid.split("/")[-1]
         short_name = re.sub(r"[-_]?GGUF$", "", short_name, flags=re.IGNORECASE)
         size_gb = _estimate_size_gb_from_name(short_name, pick["name"])
+        quants = _list_gguf_quants(siblings, short_name, allow_subdirs=True)
         mid = _make_unique_id(short_name, author, used_ids)
         out.append(
             {
@@ -588,6 +719,8 @@ def _parse_llm_rows(
                 "author": author,
                 "repo": rid,
                 "file": pick["name"],
+                "quant": _extract_quant_label(pick["name"]),
+                "quants": quants,
                 "sizeGb": size_gb,
                 "vramGb": round(size_gb + 0.85, 1),
                 "estTps": _est_tps_from_gb(size_gb),
@@ -903,31 +1036,102 @@ def search_multimodal_models(
     return res["items"]
 
 
+class _DownloadPaused(Exception):
+    pass
+
+
 class DownloadManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._tasks: dict[str, dict[str, Any]] = {}
         self._cancels: dict[str, threading.Event] = {}
+        self._pauses: dict[str, threading.Event] = {}
+        self._meta: dict[str, dict[str, Any]] = {}
+        self._active_resps: dict[str, list[Any]] = {}
+
+    def _close_active_resps(self, task_id: str) -> None:
+        with self._lock:
+            resps = list(self._active_resps.get(task_id, []))
+            self._active_resps[task_id] = []
+        for r in resps:
+            try:
+                r.close()
+            except Exception:
+                pass
 
     def get_active(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             return {k: dict(v) for k, v in self._tasks.items()}
 
+    def pause(self, task_id: str) -> bool:
+        hit = False
+        with self._lock:
+            pevt = self._pauses.get(task_id)
+            task = self._tasks.get(task_id)
+            if pevt and task and task["status"] == "downloading":
+                pevt.set()
+                task.update({"status": "paused", "stage": "已暂停", "speedMb": 0.0})
+                hit = True
+        if hit:
+            self._close_active_resps(task_id)
+        return hit
+
+    def resume(self, task_id: str) -> bool:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            meta = self._meta.get(task_id)
+            if not task or not meta or task["status"] not in ("paused", "error"):
+                return False
+            cancel_evt = threading.Event()
+            pause_evt = threading.Event()
+            self._cancels[task_id] = cancel_evt
+            self._pauses[task_id] = pause_evt
+            self._active_resps[task_id] = []
+            task.update({"status": "downloading", "stage": "继续下载…", "speedMb": 0.0, "error": None})
+            urls = list(meta["urls"])
+            dest = Path(meta["dest"])
+        t = threading.Thread(
+            target=self._run_download, args=(task_id, urls, dest, cancel_evt, pause_evt), daemon=True
+        )
+        t.start()
+        return True
+
     def cancel(self, task_id: str) -> bool:
+        dest_to_clean: Path | None = None
+        was_active = False
         with self._lock:
             evt = self._cancels.get(task_id)
             task = self._tasks.get(task_id)
-            if evt and task and task["status"] == "downloading":
+            meta = self._meta.get(task_id)
+            if not task:
+                return False
+            if meta:
+                dest_to_clean = Path(meta["dest"])
+            if task["status"] == "downloading" and evt:
                 evt.set()
                 task.update({"status": "cancelled", "stage": "已取消", "speedMb": 0.0})
-                return True
+                was_active = True
+            elif task["status"] == "paused":
+                if evt:
+                    evt.set()
+                task.update({"status": "cancelled", "stage": "已取消", "speedMb": 0.0})
+                was_active = True
+        if was_active:
+            self._close_active_resps(task_id)
+            if dest_to_clean is not None:
+                time.sleep(0.15)
+                self._cleanup_partials(dest_to_clean)
+            return True
         return False
 
     def clear_finished(self) -> None:
         with self._lock:
-            keep = {k: v for k, v in self._tasks.items() if v["status"] == "downloading"}
+            keep = {k: v for k, v in self._tasks.items() if v["status"] in ("downloading", "paused")}
             self._tasks = keep
             self._cancels = {k: v for k, v in self._cancels.items() if k in keep}
+            self._pauses = {k: v for k, v in self._pauses.items() if k in keep}
+            self._meta = {k: v for k, v in self._meta.items() if k in keep}
+            self._active_resps = {k: v for k, v in self._active_resps.items() if k in keep}
 
     def start_gguf_download(
         self,
@@ -938,11 +1142,26 @@ class DownloadManager:
         filename: str,
         dest_dir: Path,
     ) -> dict[str, Any]:
+        order = (
+            ["modelscope", "hf-mirror", "huggingface"]
+            if mirror_id == "modelscope"
+            else ["hf-mirror", "huggingface", "modelscope"]
+            if mirror_id == "hf-mirror"
+            else ["huggingface", "hf-mirror", "modelscope"]
+        )
+        urls = [build_download_url(m, repo, filename) for m in order]
+        local_name = Path(filename).name
+        dest = dest_dir / "gguf" / local_name
+
         with self._lock:
             if model_id in self._tasks and self._tasks[model_id]["status"] == "downloading":
                 return dict(self._tasks[model_id])
             cancel_evt = threading.Event()
+            pause_evt = threading.Event()
             self._cancels[model_id] = cancel_evt
+            self._pauses[model_id] = pause_evt
+            self._active_resps[model_id] = []
+            self._meta[model_id] = {"urls": urls, "dest": str(dest)}
             task = {
                 "id": model_id,
                 "name": name or model_id,
@@ -958,18 +1177,8 @@ class DownloadManager:
             }
             self._tasks[model_id] = task
 
-        order = (
-            ["modelscope", "hf-mirror", "huggingface"]
-            if mirror_id == "modelscope"
-            else ["hf-mirror", "huggingface", "modelscope"]
-            if mirror_id == "hf-mirror"
-            else ["huggingface", "hf-mirror", "modelscope"]
-        )
-        urls = [build_download_url(m, repo, filename) for m in order]
-        local_name = Path(filename).name
-        dest = dest_dir / "gguf" / local_name
         t = threading.Thread(
-            target=self._run_download, args=(model_id, urls, dest, cancel_evt), daemon=True
+            target=self._run_download, args=(model_id, urls, dest, cancel_evt, pause_evt), daemon=True
         )
         t.start()
         return dict(task)
@@ -991,8 +1200,10 @@ class DownloadManager:
                 return
             time.sleep(0.15)
 
-    def _update_progress(self, model_id: str, cancel_evt: threading.Event, **kwargs: Any) -> None:
-        if cancel_evt.is_set():
+    def _update_progress(
+        self, model_id: str, cancel_evt: threading.Event, pause_evt: threading.Event, **kwargs: Any
+    ) -> None:
+        if cancel_evt.is_set() or pause_evt.is_set():
             return
         with self._lock:
             t = self._tasks.get(model_id)
@@ -1000,43 +1211,60 @@ class DownloadManager:
                 t.update(kwargs)
 
     def _run_download(
-        self, model_id: str, urls: list[str], dest: Path, cancel_evt: threading.Event
+        self,
+        model_id: str,
+        urls: list[str],
+        dest: Path,
+        cancel_evt: threading.Event,
+        pause_evt: threading.Event,
     ) -> None:
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            url = None
-            total = 0
-            supports_ranges = False
-            last_err = None
-
-            for cand_url in urls:
-                if cancel_evt.is_set():
-                    raise InterruptedError("cancelled")
-                try:
-                    req = urllib.request.Request(
-                        cand_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
-                    )
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        cr = resp.headers.get("Content-Range") or ""
-                        total = (
-                            int(cr.split("/")[-1])
-                            if "/" in cr
-                            else int(resp.headers.get("Content-Length") or 0)
-                        )
-                        supports_ranges = resp.status == 206
-                        url = cand_url
-                        break
-                except Exception as exc:
-                    last_err = exc
-                    continue
-
+        def check_stop() -> None:
             if cancel_evt.is_set():
                 raise InterruptedError("cancelled")
+            if pause_evt.is_set():
+                raise _DownloadPaused("paused")
+
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                cached = dict(self._meta.get(model_id) or {})
+            url = cached.get("resolved_url")
+            total = int(cached.get("total") or 0)
+            supports_ranges = bool(cached.get("supports_ranges"))
+            last_err = None
+
             if not url:
-                raise RuntimeError(f"所有镜像源均无法访问该文件: {last_err}")
+                for cand_url in urls:
+                    check_stop()
+                    try:
+                        req = urllib.request.Request(
+                            cand_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
+                        )
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            cr = resp.headers.get("Content-Range") or ""
+                            total = (
+                                int(cr.split("/")[-1])
+                                if "/" in cr
+                                else int(resp.headers.get("Content-Length") or 0)
+                            )
+                            supports_ranges = resp.status == 206
+                            url = cand_url
+                            break
+                    except Exception as exc:
+                        last_err = exc
+                        continue
+
+                check_stop()
+                if not url:
+                    raise RuntimeError(f"所有镜像源均无法访问该文件: {last_err}")
+                with self._lock:
+                    if model_id in self._meta:
+                        self._meta[model_id].update(
+                            {"resolved_url": url, "total": total, "supports_ranges": supports_ranges}
+                        )
 
             total_mb = round(total / (1024**2), 1) if total else 0.0
-            self._update_progress(model_id, cancel_evt, totalMb=total_mb, stage="下载中…")
+            self._update_progress(model_id, cancel_evt, pause_evt, totalMb=total_mb, stage="下载中…")
 
             if dest.exists() and total > 0 and dest.stat().st_size == total:
                 with self._lock:
@@ -1049,25 +1277,38 @@ class DownloadManager:
             threads = 8 if supports_ranges and total > 16 * 1024 * 1024 else 1
             t0 = time.time()
             done_bytes = [0]
+            session_bytes = [0]
             byte_lock = threading.Lock()
 
             if threads == 1:
                 tmp = Path(f"{dest}.downloading")
-                r = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-                with urllib.request.urlopen(r, timeout=60) as resp, open(tmp, "wb") as f:
+                existing = tmp.stat().st_size if (supports_ranges and tmp.exists()) else 0
+                if total and existing >= total:
+                    existing = 0
+                done_bytes[0] = existing
+                headers = {"User-Agent": USER_AGENT}
+                if existing > 0 and supports_ranges:
+                    headers["Range"] = f"bytes={existing}-"
+                r = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(r, timeout=20) as resp, open(
+                    tmp, "ab" if existing else "wb"
+                ) as f:
+                    with self._lock:
+                        self._active_resps.setdefault(model_id, []).append(resp)
                     while True:
-                        if cancel_evt.is_set():
-                            raise InterruptedError("cancelled")
-                        buf = resp.read(256 * 1024)
+                        check_stop()
+                        buf = resp.read(64 * 1024)
                         if not buf:
                             break
                         f.write(buf)
                         done_bytes[0] += len(buf)
+                        session_bytes[0] += len(buf)
                         pct = int(done_bytes[0] * 100 / total) if total else 0
-                        speed = done_bytes[0] / max(time.time() - t0, 0.1) / (1024**2)
+                        speed = session_bytes[0] / max(time.time() - t0, 0.1) / (1024**2)
                         self._update_progress(
                             model_id,
                             cancel_evt,
+                            pause_evt,
                             pct=pct,
                             speedMb=round(speed, 2),
                             downloadedMb=round(done_bytes[0] / (1024**2), 1),
@@ -1095,8 +1336,7 @@ class DownloadManager:
                         with byte_lock:
                             done_bytes[0] += existing
                     for attempt in range(6):
-                        if cancel_evt.is_set():
-                            raise InterruptedError("cancelled")
+                        check_stop()
                         try:
                             r = urllib.request.Request(
                                 url,
@@ -1105,64 +1345,72 @@ class DownloadManager:
                                     "Range": f"bytes={s + existing}-{e}",
                                 },
                             )
-                            with urllib.request.urlopen(r, timeout=60) as resp, open(
+                            with urllib.request.urlopen(r, timeout=20) as resp, open(
                                 part, "ab" if existing else "wb"
                             ) as f:
+                                with self._lock:
+                                    self._active_resps.setdefault(model_id, []).append(resp)
                                 while True:
-                                    if cancel_evt.is_set():
-                                        raise InterruptedError("cancelled")
-                                    buf = resp.read(256 * 1024)
+                                    check_stop()
+                                    buf = resp.read(64 * 1024)
                                     if not buf:
                                         break
                                     f.write(buf)
                                     existing += len(buf)
                                     with byte_lock:
                                         done_bytes[0] += len(buf)
+                                        session_bytes[0] += len(buf)
                                         cur = done_bytes[0]
+                                        ses = session_bytes[0]
                                     pct = min(99, int(cur * 100 / total))
-                                    speed = cur / max(time.time() - t0, 0.1) / (1024**2)
+                                    speed = ses / max(time.time() - t0, 0.1) / (1024**2)
                                     self._update_progress(
                                         model_id,
                                         cancel_evt,
+                                        pause_evt,
                                         pct=pct,
                                         speedMb=round(speed, 2),
                                         downloadedMb=round(cur / (1024**2), 1),
                                     )
                             if existing == expected:
                                 return
-                        except InterruptedError:
+                        except (InterruptedError, _DownloadPaused):
                             raise
                         except Exception:
-                            if cancel_evt.is_set():
-                                raise InterruptedError("cancelled")
+                            check_stop()
                             if attempt == 5:
                                 raise
                             time.sleep(2 * (attempt + 1))
 
-                with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
-                    futs = [pool.submit(fetch_part, s, e) for s, e in ranges]
-                    first_err: BaseException | None = None
+                pool = concurrent.futures.ThreadPoolExecutor(max_workers=threads)
+                futs = [pool.submit(fetch_part, s, e) for s, e in ranges]
+                first_err: BaseException | None = None
+                try:
                     for fut in futs:
                         try:
                             fut.result()
                         except BaseException as exc:
                             if first_err is None:
                                 first_err = exc
-                    if cancel_evt.is_set():
-                        raise InterruptedError("cancelled")
-                    if first_err is not None:
-                        raise first_err
+                            if cancel_evt.is_set() or pause_evt.is_set():
+                                break
+                finally:
+                    if cancel_evt.is_set() or pause_evt.is_set():
+                        self._close_active_resps(model_id)
+                        pool.shutdown(wait=False, cancel_futures=True)
+                    else:
+                        pool.shutdown(wait=True)
+                check_stop()
+                if first_err is not None:
+                    raise first_err
 
-                if cancel_evt.is_set():
-                    raise InterruptedError("cancelled")
-
-                self._update_progress(model_id, cancel_evt, stage="合并文件中…", speedMb=0.0)
+                check_stop()
+                self._update_progress(model_id, cancel_evt, pause_evt, stage="合并文件中…", speedMb=0.0)
 
                 tmp_out = Path(f"{dest}.merging")
                 with open(tmp_out, "wb") as out_f:
                     for s, _ in ranges:
-                        if cancel_evt.is_set():
-                            raise InterruptedError("cancelled")
+                        check_stop()
                         part = Path(f"{dest}.part{s}")
                         with open(part, "rb") as in_f:
                             while True:
@@ -1185,6 +1433,13 @@ class DownloadManager:
                             "stage": "已完成",
                         }
                     )
+        except _DownloadPaused:
+            # Keep .part* chunks intact so resume picks up cleanly from exact byte offset
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "paused", "speedMb": 0.0, "stage": "已暂停", "error": None}
+                    )
         except InterruptedError:
             self._cleanup_partials(dest)
             with self._lock:
@@ -1199,6 +1454,12 @@ class DownloadManager:
                     if model_id in self._tasks:
                         self._tasks[model_id].update(
                             {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
+                        )
+            elif pause_evt.is_set():
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "paused", "speedMb": 0.0, "stage": "已暂停", "error": None}
                         )
             else:
                 with self._lock:
