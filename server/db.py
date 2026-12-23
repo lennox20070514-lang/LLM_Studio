@@ -10,10 +10,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-DB_PATH = DATA_DIR / "station.db"
-DEFAULT_DOWNLOAD_DIR = str(DATA_DIR / "models")
+from server.paths import DATA_DIR, DB_PATH, DEFAULT_MODELS_DIR
+
+DEFAULT_DOWNLOAD_DIR = str(DEFAULT_MODELS_DIR)
 
 ALPHABET = string.ascii_letters + string.digits
 

@@ -15,6 +15,7 @@ data/
 
 # Build & tool artifacts
 *.exe
+*.spec
 bin/
 dist/
 build/

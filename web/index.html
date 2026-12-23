@@ -132,6 +132,21 @@
             </div>
           </div>
 
+          <!-- Runtime Setup Banner (hidden when llama.cpp is already installed & idle) -->
+          <div class="card runtime-banner hidden" id="runtime-banner">
+            <div class="runtime-banner-left">
+              <span class="runtime-title" id="runtime-banner-title">未安装推理内核</span>
+              <div class="runtime-progress hidden" id="runtime-banner-progress">
+                <div class="dl-bar"><div class="dl-bar-fill" id="runtime-progress-fill"></div></div>
+                <span class="mono muted-text" id="runtime-progress-text">0%</span>
+              </div>
+            </div>
+            <div class="runtime-banner-actions" id="runtime-banner-actions">
+              <select class="select-input mono" id="select-runtime-backend"></select>
+              <button class="btn-primary btn-xs" id="btn-install-runtime">一键安装</button>
+            </div>
+          </div>
+
           <!-- LLM Controls Card (visible only on 语言 sub-tab) -->
           <div class="card control-card" id="llm-control-card">
             <div class="control-row">
@@ -353,8 +368,15 @@
             </div>
 
             <div class="card env-card">
-              <h2 class="section-title">硬件与运行环境</h2>
+              <div class="card-title-row">
+                <h2 class="section-title">硬件与运行环境</h2>
+                <button class="btn-ghost btn-xs" id="btn-env-install-runtime">更新内核</button>
+              </div>
               <div class="kv-list" id="env-hw-list"></div>
+              <div class="env-runtime-row">
+                <select class="select-input mono" id="select-env-backend"></select>
+                <span class="mono muted-text" id="env-runtime-state"></span>
+              </div>
             </div>
           </div>
         </section>

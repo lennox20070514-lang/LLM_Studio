@@ -501,6 +501,71 @@ body.native .win-ctrl {
   box-shadow: var(--shadow-xs);
 }
 
+/* Runtime Install Banner (only shown when llama.cpp missing or installing) */
+.runtime-banner {
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.runtime-banner-left {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.runtime-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.runtime-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.runtime-progress .dl-bar {
+  max-width: 280px;
+}
+
+.runtime-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.select-input {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.env-runtime-row {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 /* Control Card */
 .control-card {
   padding: 18px 20px;

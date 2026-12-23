@@ -9,10 +9,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-LLAMA_SERVER_BIN = PROJECT_ROOT / "data" / "runtimes" / "llama.cpp" / "llama-server.exe"
+from server.paths import LLAMA_SERVER_BIN
 
 _CACHED_STATIC: dict[str, Any] | None = None
+
+
+def reset_static_cache() -> None:
+    global _CACHED_STATIC
+    _CACHED_STATIC = None
 
 
 def _get_ram_gb() -> int:
@@ -63,7 +67,7 @@ def _get_llama_version() -> str:
         out = (res.stdout + "\n" + res.stderr).strip()
         m = re.search(r"build\s+(\d+)", out)
         if m:
-            return f"llama.cpp b{m.group(1)} (CUDA 13.5)"
+            return f"llama.cpp b{m.group(1)}"
         first = out.splitlines()[0] if out else "llama.cpp"
         return first[:48]
     except Exception:

@@ -1,24 +1,23 @@
-"""Native frameless desktop window host for LLM Station (Edge WebView2, KeyboardMaster style)."""
+"""Native frameless desktop window host for LLM Station (Edge WebView2, single-file ready)."""
 
 from __future__ import annotations
 
 import ctypes
+import multiprocessing
 import os
+import sys
 import threading
 import time
 from ctypes import wintypes
 
 import httpx
 import uvicorn
-import webview
 
 from server.app import GATEWAY_PORT, app, db, runtime
-from server.db import DATA_DIR, PROJECT_ROOT
+from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
 
 APP_NAME = "LLM Station"
 APP_ID = "Lennox.LLMStation.Desktop.1"
-ICON_FILE = PROJECT_ROOT / "assets" / "icon.ico"
-WEBVIEW_PROFILE = DATA_DIR / "webview"
 
 
 def _set_app_user_model_id() -> None:
@@ -60,7 +59,7 @@ def _focus_existing_window() -> bool:
 
 
 def _style_frameless_hwnd(hwnd: int) -> None:
-    """Apply Windows 11 native rounded corners, remove harsh outline, and force custom taskbar icon."""
+    """Apply Windows 11 native rounded corners, remove harsh outline, and set taskbar icon."""
     try:
         dwm = ctypes.WinDLL("dwmapi")
         dwm.DwmSetWindowAttribute.argtypes = [
@@ -69,10 +68,8 @@ def _style_frameless_hwnd(hwnd: int) -> None:
             ctypes.c_void_p,
             wintypes.DWORD,
         ]
-        # DWMWA_WINDOW_CORNER_PREFERENCE = 33 -> DWMWCP_ROUND = 2
         val = ctypes.c_int(2)
         dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(val), 4)
-        # DWMWA_BORDER_COLOR = 34 -> DWMWA_COLOR_NONE = 0xFFFFFFFE
         none_color = ctypes.c_uint(0xFFFFFFFE)
         dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(none_color), 4)
     except Exception:
@@ -96,13 +93,12 @@ def _style_frameless_hwnd(hwnd: int) -> None:
                 wintypes.WPARAM,
                 wintypes.LPARAM,
             ]
-            # IMAGE_ICON=1, LR_LOADFROMFILE=0x0010, WM_SETICON=0x0080
             h_big = user32.LoadImageW(None, str(ICON_FILE), 1, 48, 48, 0x0010)
             h_small = user32.LoadImageW(None, str(ICON_FILE), 1, 16, 16, 0x0010)
             if h_big:
-                user32.SendMessageW(hwnd, 0x0080, 1, h_big)  # ICON_BIG
+                user32.SendMessageW(hwnd, 0x0080, 1, h_big)
             if h_small:
-                user32.SendMessageW(hwnd, 0x0080, 0, h_small)  # ICON_SMALL
+                user32.SendMessageW(hwnd, 0x0080, 0, h_small)
         except Exception:
             pass
 
@@ -119,10 +115,56 @@ def _is_server_up() -> bool:
         return False
 
 
-def main() -> None:
+def _run_self_test() -> int:
+    """Verify frozen bundle assets, FastAPI app & runtime detection without launching GUI."""
+    out_log = DATA_DIR / "logs" / "selftest.txt"
+    out_log.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"FROZEN={FROZEN}",
+        f"WEB_INDEX={ (WEB_DIR / 'index.html').exists() }",
+        f"ICON={ ICON_FILE.exists() }",
+        f"DATA_DIR={ DATA_DIR }",
+    ]
+    from starlette.testclient import TestClient
+
+    with TestClient(app) as client:
+        r_ui = client.get("/")
+        r_snap = client.get("/api/snapshot")
+        assert r_ui.status_code == 200, r_ui.status_code
+        assert r_snap.status_code == 200, r_snap.status_code
+        snap = r_snap.json()
+        lines.append(f"GPU={snap['hardware']['gpu']}")
+        lines.append(f"RUNTIME_INSTALLED={snap['runtime']['installed']}")
+        lines.append(f"RUNTIME_REC={snap['runtime']['recommended']}")
+        lines.append(f"LOCAL_MODELS={len(snap['models'])}")
+        lines.append(f"CATALOG_LLM={len(snap['catalog']['llm'])}")
+        lines.append("SELF_TEST=PASS")
+
+    out_log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 0
+
+
+def _run_headless_server() -> None:
+    settings = db.get_settings()
+    host = "0.0.0.0" if settings["allowLan"] else "127.0.0.1"
+    uvicorn.run(app, host=host, port=GATEWAY_PORT, log_config=None, access_log=False)
+
+
+def main(argv: list[str] | None = None) -> None:
+    multiprocessing.freeze_support()
+    args = sys.argv[1:] if argv is None else argv
+
+    if "--self-test" in args:
+        raise SystemExit(_run_self_test())
+    if "--server" in args:
+        _run_headless_server()
+        return
+
     _set_app_user_model_id()
     if _focus_existing_window():
         return
+
+    import webview
 
     owns_server = False
     uv_server: uvicorn.Server | None = None
@@ -131,13 +173,13 @@ def main() -> None:
         settings = db.get_settings()
         host = "0.0.0.0" if settings["allowLan"] else "127.0.0.1"
         config = uvicorn.Config(
-            app, host=host, port=GATEWAY_PORT, log_level="warning"
+            app, host=host, port=GATEWAY_PORT, log_config=None, access_log=False
         )
         uv_server = uvicorn.Server(config)
         threading.Thread(target=uv_server.run, daemon=True).start()
         owns_server = True
 
-        deadline = time.time() + 12.0
+        deadline = time.time() + 15.0
         while time.time() < deadline:
             if _is_server_up():
                 break

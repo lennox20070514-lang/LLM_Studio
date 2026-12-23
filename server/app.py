@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from server.db import DEFAULT_DOWNLOAD_DIR, PROJECT_ROOT, StationDB
+from server.db import DEFAULT_DOWNLOAD_DIR, StationDB
 from server.downloader import (
     MODEL_CATALOG,
     DownloadManager,
@@ -32,15 +32,16 @@ from server.downloader import (
     search_gguf_models,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
+from server.paths import GATEWAY_LOG, WEB_DIR
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
+from server.runtime_installer import RuntimeInstaller
 
-WEB_DIR = PROJECT_ROOT / "web"
-GATEWAY_LOG = PROJECT_ROOT / "data" / "logs" / "gateway.log"
 GATEWAY_PORT = 8787
 
 db = StationDB()
 runtime = LlamaRuntime()
 downloads = DownloadManager()
+runtime_installer = RuntimeInstaller()
 
 
 def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "") -> None:
@@ -148,6 +149,7 @@ def _build_snapshot() -> dict[str, Any]:
         "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
         "downloads": downloads.get_active(),
+        "runtime": runtime_installer.get_status(hw["gpu"], hw["driver"]),
         "runningModelIds": running_ids,
         "activeConfig": {
             "ctxSize": runtime.active_ctx_size if running_ids else settings["ctxSize"],
@@ -176,7 +178,28 @@ def api_telemetry():
         "vramTotalGb": gpu["vramTotalGb"],
         "runningModelIds": runtime.get_running_ids(),
         "downloads": downloads.get_active(),
+        "runtime": runtime_installer.get_status(gpu["gpu"], gpu["driver"]),
     }
+
+
+class InstallRuntimeReq(BaseModel):
+    backend: str | None = None
+
+
+@app.post("/api/runtime/install")
+async def api_install_runtime(req: InstallRuntimeReq):
+    # Stop any running llama-server first so executables/DLLs can be replaced cleanly on Windows
+    if runtime.is_alive():
+        await asyncio.to_thread(runtime.stop)
+    hw = get_hardware_snapshot()
+    settings = db.get_settings()
+    st = runtime_installer.get_status(hw["gpu"], hw["driver"])
+    backend = req.backend or st["recommended"]
+    try:
+        task = runtime_installer.start_install(backend, settings["activeMirror"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"runtime": task, "snapshot": _build_snapshot()}
 
 
 class StartModelReq(BaseModel):

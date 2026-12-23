@@ -252,7 +252,69 @@ function renderCtxSlider() {
   slider.setAttribute('aria-valuenow', String(draftCtxK));
 }
 
+function renderRuntimeBanner() {
+  const rt = snap.runtime;
+  const banner = $('#runtime-banner');
+  if (!rt || !banner) return;
+
+  const isInstalling = rt.status === 'installing';
+  const isError = rt.status === 'error';
+  const showBanner = activeCategory === 'llm' && (!rt.installed || isInstalling || isError);
+  banner.classList.toggle('hidden', !showBanner);
+
+  const populateSelect = (sel) => {
+    if (!sel || !rt.backends) return;
+    const prev = sel.value;
+    if (sel.options.length !== rt.backends.length) {
+      sel.innerHTML = rt.backends
+        .map((b) => `<option value="${b.id}">${b.label}</option>`)
+        .join('');
+    }
+    sel.value = prev || rt.backend || rt.recommended || 'vulkan';
+    sel.disabled = isInstalling;
+  };
+  populateSelect($('#select-runtime-backend'));
+  populateSelect($('#select-env-backend'));
+
+  if (showBanner) {
+    const progWrap = $('#runtime-banner-progress');
+    const actions = $('#runtime-banner-actions');
+    if (isInstalling) {
+      $('#runtime-banner-title').textContent = rt.stage || '正在安装 llama.cpp 推理内核…';
+      progWrap.classList.remove('hidden');
+      $('#runtime-progress-fill').style.width = `${rt.pct || 0}%`;
+      const spd = rt.speedMb > 0 ? ` · ${rt.speedMb.toFixed(1)} MB/s` : '';
+      $('#runtime-progress-text').textContent = `${rt.pct || 0}%${spd}`;
+      actions.classList.add('hidden');
+    } else if (isError) {
+      $('#runtime-banner-title').textContent = `内核安装失败：${rt.error || '请切换后端或镜像重试'}`;
+      progWrap.classList.add('hidden');
+      actions.classList.remove('hidden');
+      $('#btn-install-runtime').textContent = '重试安装';
+    } else {
+      $('#runtime-banner-title').textContent = `未检测到推理内核 · 推荐 ${rt.recommendedLabel || rt.recommended}`;
+      progWrap.classList.add('hidden');
+      actions.classList.remove('hidden');
+      $('#btn-install-runtime').textContent = '一键安装';
+    }
+  }
+
+  const envBtn = $('#btn-env-install-runtime');
+  const envState = $('#env-runtime-state');
+  if (envBtn && envState) {
+    envBtn.disabled = isInstalling;
+    if (isInstalling) {
+      envBtn.textContent = '安装中…';
+      envState.textContent = `${rt.pct || 0}%`;
+    } else {
+      envBtn.textContent = rt.installed ? '更新 / 重装' : '一键安装';
+      envState.textContent = rt.installed ? `推荐 ${rt.recommendedLabel || ''}` : '未安装';
+    }
+  }
+}
+
 function renderModelsView() {
+  renderRuntimeBanner();
   const sm = snap.smartModality;
   const smSw = $('#toggle-smart-modality');
   smSw.classList.toggle('on', sm);
@@ -866,6 +928,25 @@ function bindEvents() {
   });
   $('#btn-model-search').addEventListener('click', runOnlineSearch);
 
+  const startRuntimeInstall = async (backend) => {
+    try {
+      const res = await api.installRuntime(backend);
+      snap = res.snapshot;
+      renderAll();
+      showToast('开始自动下载并配置 llama.cpp 内核…');
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  $('#btn-install-runtime').addEventListener('click', () => {
+    startRuntimeInstall($('#select-runtime-backend').value);
+  });
+
+  $('#btn-env-install-runtime').addEventListener('click', () => {
+    startRuntimeInstall($('#select-env-backend').value);
+  });
+
   $('#btn-ping-mirrors').addEventListener('click', async () => {
     if (isPingingMirrors) return;
     isPingingMirrors = true;
@@ -1042,22 +1123,29 @@ function startTelemetryLoop() {
       const nextRun = JSON.stringify(t.runningModelIds);
       const hadActiveDl = Object.values(snap.downloads || {}).some((d) => d.status === 'downloading');
       const hasActiveDl = Object.values(t.downloads || {}).some((d) => d.status === 'downloading');
+      const hadRtInstall = snap.runtime && snap.runtime.status === 'installing';
+      const hasRtInstall = t.runtime && t.runtime.status === 'installing';
 
       snap.vramUsedGb = t.vramUsedGb;
       snap.hardware.vramTotalGb = t.vramTotalGb;
       snap.runningModelIds = t.runningModelIds;
       snap.downloads = t.downloads;
+      if (t.runtime) snap.runtime = t.runtime;
       renderTopbar();
+      if (hasRtInstall || hadRtInstall) renderRuntimeBanner();
 
-      if (prevRun !== nextRun || (hadActiveDl && !hasActiveDl)) {
+      if (prevRun !== nextRun || (hadActiveDl && !hasActiveDl) || (hadRtInstall && !hasRtInstall)) {
         await refreshSnapshot();
+        if (hadRtInstall && !hasRtInstall && snap.runtime?.installed) {
+          showToast('llama.cpp 推理内核安装完成');
+        }
       } else if (hasActiveDl && !$('#add-modal').classList.contains('hidden')) {
         renderCatalog();
       }
     } catch {
       // ignore transient errors
     }
-  }, 4000);
+  }, 2000);
 }
 
 function initNativeWindowControls() {

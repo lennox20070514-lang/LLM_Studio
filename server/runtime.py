@@ -12,10 +12,7 @@ from typing import Any
 
 import httpx
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-LLAMA_SERVER_BIN = PROJECT_ROOT / "data" / "runtimes" / "llama.cpp" / "llama-server.exe"
-DEFAULT_GGUF_DIR = PROJECT_ROOT / "data" / "models" / "gguf"
-LOG_FILE = PROJECT_ROOT / "data" / "logs" / "llama-server.log"
+from server.paths import DEFAULT_GGUF_DIR, LLAMA_LOG as LOG_FILE, LLAMA_SERVER_BIN
 
 INTERNAL_HOST = "127.0.0.1"
 INTERNAL_PORT = 18080

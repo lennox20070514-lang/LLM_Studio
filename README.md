@@ -1,12 +1,20 @@
-# LLM Station — 轻量本地 AI 管理与 API 工作站（v0.1）
+# LLM Station — 轻量本地 AI 管理与 API 工作站
 
-面向本地 Agent Harness（Claude Code / CC Switch / Codex / OpenCode / 任意 OpenAI & Anthropic 客户端）的极简本地大模型桌面工作站。
+面向本地 Agent Harness（Claude Code / CC Switch / Codex / OpenCode / 任意 OpenAI & Anthropic 客户端）的极简单文件便携本地大模型桌面工作站。
 
-## 启动方式
+## 开箱即用（独立整包 `.exe`）
 
-1. **桌面应用（推荐，无黑框窗口）**：直接双击项目根目录的 **`LLM Station.exe`**（可右键固定到任务栏或发送到桌面快捷方式）。
-2. **命令行/浏览器模式**：运行 `.\scripts\start-station.ps1`，浏览器访问 `http://127.0.0.1:8787`。
-3. **重新打包启动器**：运行 `.\scripts\build-app.ps1` 即可秒级重编 `LLM Station.exe` 与图标。
+1. **发给别人 / 本机直接使用**：直接运行单文件整包 **`dist\LLM Station.exe`**（或项目根目录已同步拷贝的 **`LLM Station.exe`**）——**免装 Python、免装 `uv`、免装 CUDA Toolkit**，原生 Win11 无边框圆角窗口，无黑框。
+2. **首次在新电脑运行**：
+   - 自动在 `.exe` 同级生成便携 `./data/` 目录；
+   - 自动探测显卡与驱动，在「模型」页顶部给出 **`一键安装`** 按钮自动拉取并校验匹配的 `llama.cpp` 内核（支持 CUDA 13.5 / CUDA 12.4 / Vulkan / CPU，内置国内加速镜像）；
+   - 点击右上角 `+` 即可从 12 款核验精选目录或在线检索直接下载千问等 GGUF 模型。
+3. **无界面命令行模式**：`.\LLM Station.exe --server`（或开发态 `.\scripts\start-station.ps1`）。
+4. **重新打包独立整包**：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
+```
 
 ## 接入任意客户端 / CC Switch
 
@@ -19,16 +27,16 @@
 
 ```text
 LLM_local/
-├── LLM Station.exe        # 双击即开的原生无黑框桌面入口（Edge WebView2）
-├── server/                # uv 管理的轻量 FastAPI 后端、桌面壳、镜像检索下载器与 SQLite
-├── web/                   # 零构建 Claude 风格极简前端
-├── launcher/              # 原生 Windows 启动器源码（Launcher.cs）
+├── LLM Station.exe        # 单文件独立便携整包（与 dist\LLM Station.exe 一致）
+├── llm_station.py         # PyInstaller 独立整包入口
+├── server/                # FastAPI 网关、桌面壳、路径层、llama.cpp 自动安装器、镜像检索下载器、SQLite
+├── web/                   # 零构建 Claude 风格极简前端（打包内嵌进 exe）
 ├── assets/                # 应用图标（icon.ico）
-├── scripts/               # build-app.ps1 / start-station.ps1 / make_icon.py / download.py
+├── scripts/               # build-portable.ps1（单文件整包）/ build-app.ps1（本机轻壳）/ make_icon.py
 ├── docs/                  # REQUIREMENTS.md（活文档）、ARCHITECTURE.md
-└── data/                  # 本机私有数据（.gitignore 忽略，全目录自包含）
+└── data/                  # 便携数据目录（.gitignore 忽略，随 exe 同级目录自动创建）
     ├── station.db         # SQLite（设置、API Keys、Token 与 tok/s 统计）
-    ├── runtimes/llama.cpp/# llama-server.exe + CUDA 13.5 运行时 DLL
+    ├── runtimes/llama.cpp/# 自动下载管理的 llama-server.exe + CUDA/Vulkan DLL
     ├── models/gguf/       # 本地 GGUF 模型权重
     └── logs/              # gateway.log & llama-server.log
 ```

@@ -99,6 +99,13 @@ export const api = {
     return request('/api/mirrors/ping', { method: 'POST' });
   },
 
+  installRuntime(backend) {
+    return request('/api/runtime/install', {
+      method: 'POST',
+      body: JSON.stringify({ backend: backend || null })
+    });
+  },
+
   async updateGatewaySettings(patch) {
     const res = await request('/api/settings', {
       method: 'POST',
