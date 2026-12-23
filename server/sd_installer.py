@@ -27,9 +27,9 @@ GITHUB_MIRRORS = [
 ]
 
 SD_BACKEND_LABELS = {
-    "vulkan": "Vulkan（推荐 · 仅 31 MB，全显卡通用）",
-    "cuda12": "CUDA 12（NVIDIA 专用，约 960 MB）",
-    "cpu": "CPU（纯处理器模式，约 20 MB）",
+    "vulkan": "Vulkan（推荐 · 31 MB）",
+    "cuda12": "CUDA 12（960 MB）",
+    "cpu": "CPU（20 MB）",
 }
 
 

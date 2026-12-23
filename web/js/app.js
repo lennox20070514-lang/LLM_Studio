@@ -588,16 +588,13 @@ function renderRuntimeBanner() {
 
   populateSelect($('#select-env-backend'), rt, isLlmInstalling);
   const envBtn = $('#btn-env-install-runtime');
-  const envState = $('#env-runtime-state');
-  if (envBtn && envState) {
+  if (envBtn) {
     envBtn.disabled = isLlmInstalling;
-    if (isLlmInstalling) {
-      envBtn.textContent = '安装中…';
-      envState.textContent = `${rt.pct || 0}%`;
-    } else {
-      envBtn.textContent = rt.installed ? '更新 / 重装' : '一键安装';
-      envState.textContent = rt.installed ? `推荐 ${rt.recommendedLabel || ''}` : '未安装';
-    }
+    envBtn.textContent = isLlmInstalling
+      ? `${rt.pct || 0}%`
+      : rt.installed
+      ? '重装'
+      : '安装';
   }
 
   if (sd) {
@@ -606,10 +603,10 @@ function renderRuntimeBanner() {
     if (sdBtn) {
       sdBtn.disabled = isSdInstalling;
       sdBtn.textContent = isSdInstalling
-        ? `安装中 ${sd.pct || 0}%`
+        ? `${sd.pct || 0}%`
         : sd.installed
-        ? '重装图像/视频内核'
-        : '安装图像/视频内核';
+        ? '重装'
+        : '安装';
     }
   }
 
@@ -619,10 +616,10 @@ function renderRuntimeBanner() {
     if (audBtn) {
       audBtn.disabled = isAudInstalling;
       audBtn.textContent = isAudInstalling
-        ? `安装中 ${aud.pct || 0}%`
+        ? `${aud.pct || 0}%`
         : aud.installed
-        ? '重装语音内核'
-        : '安装语音内核';
+        ? '重装'
+        : '安装';
     }
   }
 }

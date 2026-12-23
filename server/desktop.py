@@ -236,8 +236,19 @@ def main(argv: list[str] | None = None) -> None:
     holder: list = []
     maximized = [False]
     tray_ref: list = [None]
+    tray_keepalive: list = []
     force_quit = [False]
     shown_tray_tip = [False]
+
+    def _log_desktop(msg: str) -> None:
+        try:
+            lp = DATA_DIR / "logs" / "desktop.log"
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            with open(lp, "a", encoding="utf-8") as f:
+                f.write(f"[{ts}] {msg}\n")
+        except Exception:
+            pass
 
     def dispose_tray() -> None:
         ni = tray_ref[0]
@@ -248,6 +259,7 @@ def main(argv: list[str] | None = None) -> None:
             except Exception:
                 pass
             tray_ref[0] = None
+        tray_keepalive.clear()
 
     def show_from_tray() -> bool:
         if not holder:
@@ -448,6 +460,21 @@ def main(argv: list[str] | None = None) -> None:
         ni.DoubleClick += on_open
         ni.ContextMenuStrip = menu
         tray_ref[0] = ni
+        # Hold strong references so pythonnet/GC never disposes the tray icon or delegates
+        tray_keepalive[:] = [
+            ni,
+            icon_obj,
+            menu,
+            item_open,
+            item_status,
+            item_stop,
+            item_quit,
+            on_menu_opening,
+            on_open,
+            on_stop,
+            on_quit,
+            on_mouse_click,
+        ]
 
         def on_form_closing(_sender, args) -> None:
             if not force_quit[0] and db.get_settings().get("minimizeToTray", True):
@@ -457,25 +484,44 @@ def main(argv: list[str] | None = None) -> None:
                     return
             dispose_tray()
 
+        tray_keepalive.append(on_form_closing)
         form.FormClosing += on_form_closing
 
     def on_shown() -> None:
         try:
-            hwnd = int(win.native.Handle.ToInt64())
-            _style_frameless_hwnd(hwnd)
-            icon_obj = None
-            if ICON_FILE.exists():
-                import clr  # type: ignore
+            import clr  # type: ignore
 
-                clr.AddReference("System.Drawing")
-                clr.AddReference("System.Windows.Forms")
-                import System.Drawing  # type: ignore
+            clr.AddReference("System.Drawing")
+            clr.AddReference("System.Windows.Forms")
+            import System  # type: ignore
+            import System.Drawing  # type: ignore
 
-                icon_obj = System.Drawing.Icon(str(ICON_FILE))
-                win.native.Icon = icon_obj
-            _setup_winforms_tray(win.native, icon_obj)
-        except Exception:
-            pass
+            form = win.native
+
+            def _init_on_ui_thread() -> None:
+                try:
+                    hwnd = int(form.Handle.ToInt64())
+                    _style_frameless_hwnd(hwnd)
+                    icon_obj = None
+                    if ICON_FILE.exists():
+                        try:
+                            icon_obj = System.Drawing.Icon(str(ICON_FILE))
+                        except Exception as exc:
+                            _log_desktop(f"icon load failed: {exc}")
+                    if icon_obj is None:
+                        icon_obj = System.Drawing.SystemIcons.Application
+                    form.Icon = icon_obj
+                    _setup_winforms_tray(form, icon_obj)
+                    _log_desktop(f"tray initialized on UI thread (visible={bool(tray_ref[0] and tray_ref[0].Visible)})")
+                except Exception as exc:
+                    _log_desktop(f"ui-thread tray init error: {exc!r}")
+
+            if form.InvokeRequired:
+                form.Invoke(System.Action(_init_on_ui_thread))
+            else:
+                _init_on_ui_thread()
+        except Exception as exc:
+            _log_desktop(f"on_shown error: {exc!r}")
 
     win.events.shown += on_shown
     WEBVIEW_PROFILE.mkdir(parents=True, exist_ok=True)

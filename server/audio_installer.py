@@ -27,7 +27,7 @@ GITHUB_MIRRORS = [
 ]
 
 AUDIO_BACKEND_LABELS = {
-    "onnx-x64": "ONNX Runtime x64（约 47 MB · TTS + ASR 一体化）",
+    "onnx-x64": "ONNX x64（47 MB · TTS+ASR）",
 }
 
 

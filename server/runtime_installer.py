@@ -27,10 +27,10 @@ GITHUB_MIRRORS = [
 ]
 
 BACKEND_LABELS = {
-    "cuda-13.5": "CUDA 13.5（RTX 50/40/30 新驱动）",
+    "cuda-13.5": "CUDA 13.5（RTX 50/40/30）",
     "cuda-12.4": "CUDA 12.4（旧驱动 NVIDIA）",
-    "vulkan": "Vulkan（通用显卡 / AMD / Intel）",
-    "cpu": "CPU（纯处理器模式）",
+    "vulkan": "Vulkan（通用显卡）",
+    "cpu": "CPU（纯处理器）",
 }
 
 

@@ -981,14 +981,41 @@ body.native .native-only {
   cursor: pointer;
 }
 
-.env-runtime-row {
+.env-runtime-list {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.env-runtime-row {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.env-rt-tag {
+  width: 36px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.env-runtime-row .select-input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.env-rt-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-width: 54px;
 }
 
 /* Control Card */

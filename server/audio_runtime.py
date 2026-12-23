@@ -13,7 +13,7 @@ from typing import Any
 
 from server.paths import AUDIO_OUT_DIR, DEFAULT_AUDIO_DIR, SHERPA_ASR_BIN, SHERPA_TTS_BIN
 
-# Verified one-click ready-to-run Audio bundles (TTS + ASR) from k2-fsa/sherpa-onnx Releases
+# Verified one-click self-contained Audio bundles (15 packs: 9 TTS + 6 ASR) from k2-fsa/sherpa-onnx Releases
 AUDIO_BUNDLES: list[dict[str, Any]] = [
     {
         "id": "kokoro-multi-lang-v1_1",
@@ -26,6 +26,18 @@ AUDIO_BUNDLES: list[dict[str, Any]] = [
         "estMetric": "TTS · 103 音色",
         "ready": True,
         "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2",
+    },
+    {
+        "id": "kokoro-int8-multi-lang-v1_1",
+        "name": "Kokoro 82M Int8（轻量中英）",
+        "author": "hexgrad / sherpa",
+        "subkind": "tts",
+        "arch": "kokoro",
+        "vramGb": 0.2,
+        "sizeGb": 0.14,
+        "estMetric": "TTS · 103 音色",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2",
     },
     {
         "id": "vits-melo-tts-zh_en",
@@ -52,6 +64,18 @@ AUDIO_BUNDLES: list[dict[str, Any]] = [
         "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-zh-hf-fanchen-C.tar.bz2",
     },
     {
+        "id": "vits-zh-aishell3",
+        "name": "VITS AISHELL3 中文（174 声线）",
+        "author": "sherpa-onnx",
+        "subkind": "tts",
+        "arch": "vits",
+        "vramGb": 0.2,
+        "sizeGb": 0.14,
+        "estMetric": "TTS · 174 音色",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-zh-aishell3.tar.bz2",
+    },
+    {
         "id": "sherpa-onnx-vits-zh-ll",
         "name": "VITS 中文自然人声（5 声线）",
         "author": "sherpa-onnx",
@@ -64,20 +88,68 @@ AUDIO_BUNDLES: list[dict[str, Any]] = [
         "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-vits-zh-ll.tar.bz2",
     },
     {
+        "id": "vits-piper-zh-huayan",
+        "name": "Piper 中文女声 Huayan（超轻）",
+        "author": "rhasspy / sherpa",
+        "subkind": "tts",
+        "arch": "vits",
+        "vramGb": 0.1,
+        "sizeGb": 0.06,
+        "estMetric": "TTS · 64 MB",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-zh_CN-huayan-medium.tar.bz2",
+    },
+    {
+        "id": "vits-piper-en-lessac",
+        "name": "Piper 美式英语女声 Lessac",
+        "author": "rhasspy / sherpa",
+        "subkind": "tts",
+        "arch": "vits",
+        "vramGb": 0.2,
+        "sizeGb": 0.11,
+        "estMetric": "TTS · 高清英语",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-high.tar.bz2",
+    },
+    {
+        "id": "vits-piper-en-ryan",
+        "name": "Piper 美式英语男声 Ryan",
+        "author": "rhasspy / sherpa",
+        "subkind": "tts",
+        "arch": "vits",
+        "vramGb": 0.2,
+        "sizeGb": 0.11,
+        "estMetric": "TTS · 高清英语",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ryan-high.tar.bz2",
+    },
+    {
+        "id": "sense-voice-int8",
+        "name": "SenseVoice Int8（中英日韩粤轻快）",
+        "author": "FunAudioLLM",
+        "subkind": "asr",
+        "arch": "sense-voice",
+        "vramGb": 0.3,
+        "sizeGb": 0.16,
+        "estMetric": "ASR · 158 MB",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+    },
+    {
         "id": "sense-voice",
-        "name": "SenseVoice（中英日韩粤识别）",
+        "name": "SenseVoice 全量（中英日韩粤）",
         "author": "FunAudioLLM",
         "subkind": "asr",
         "arch": "sense-voice",
         "vramGb": 0.8,
         "sizeGb": 0.98,
-        "estMetric": "ASR · 极速精准",
+        "estMetric": "ASR · 精准旗舰",
         "ready": True,
         "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2",
     },
     {
         "id": "whisper-turbo",
-        "name": "Whisper Large v3 Turbo（识别）",
+        "name": "Whisper Large v3 Turbo",
         "author": "openai / sherpa",
         "subkind": "asr",
         "arch": "whisper",
@@ -86,6 +158,42 @@ AUDIO_BUNDLES: list[dict[str, Any]] = [
         "estMetric": "ASR · 多语种",
         "ready": True,
         "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
+    },
+    {
+        "id": "whisper-small",
+        "name": "Whisper Small（多语轻量）",
+        "author": "openai / sherpa",
+        "subkind": "asr",
+        "arch": "whisper",
+        "vramGb": 0.6,
+        "sizeGb": 0.60,
+        "estMetric": "ASR · 轻量多语",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
+    },
+    {
+        "id": "paraformer-zh-small",
+        "name": "Paraformer 中文极速识别",
+        "author": "FunASR / sherpa",
+        "subkind": "asr",
+        "arch": "paraformer",
+        "vramGb": 0.2,
+        "sizeGb": 0.07,
+        "estMetric": "ASR · 74 MB",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+    },
+    {
+        "id": "paraformer-trilingual",
+        "name": "Paraformer 中粤英三语识别",
+        "author": "FunASR / sherpa",
+        "subkind": "asr",
+        "arch": "paraformer",
+        "vramGb": 0.9,
+        "sizeGb": 0.99,
+        "estMetric": "ASR · 普粤英",
+        "ready": True,
+        "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-trilingual-zh-cantonese-en.tar.bz2",
     },
 ]
 
@@ -325,6 +433,14 @@ class AudioRuntime:
                     f"--sense-voice-model={model_onnx}",
                     f"--tokens={tokens}",
                     "--sense-voice-use-itn=true",
+                ]
+            elif arch == "paraformer":
+                model_onnx = _first_file(mroot, ("model.int8.onnx", "model.onnx", "*.onnx"))
+                if not model_onnx or not tokens:
+                    raise RuntimeError("Paraformer 模型文件不完整")
+                cmd += [
+                    f"--paraformer={model_onnx}",
+                    f"--tokens={tokens}",
                 ]
             else:
                 enc = _first_file(mroot, ("*encoder.int8.onnx", "*encoder.onnx"))

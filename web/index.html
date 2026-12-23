@@ -441,20 +441,24 @@
             <div class="card env-card">
               <div class="card-title-row">
                 <h2 class="section-title">硬件与运行环境</h2>
-                <button class="btn-ghost btn-xs" id="btn-env-install-runtime">更新内核</button>
               </div>
               <div class="kv-list" id="env-hw-list"></div>
-              <div class="env-runtime-row">
-                <select class="select-input mono" id="select-env-backend"></select>
-                <span class="mono muted-text" id="env-runtime-state"></span>
-              </div>
-              <div class="env-runtime-row">
-                <select class="select-input mono" id="select-env-sd-backend"></select>
-                <button class="btn-ghost btn-xs" id="btn-env-install-sd">安装图像/视频内核</button>
-              </div>
-              <div class="env-runtime-row">
-                <select class="select-input mono" id="select-env-audio-backend"></select>
-                <button class="btn-ghost btn-xs" id="btn-env-install-audio">安装语音内核</button>
+              <div class="env-runtime-list">
+                <div class="env-runtime-row">
+                  <span class="env-rt-tag">语言</span>
+                  <select class="select-input mono" id="select-env-backend"></select>
+                  <button class="btn-secondary btn-xs env-rt-btn" id="btn-env-install-runtime">重装</button>
+                </div>
+                <div class="env-runtime-row">
+                  <span class="env-rt-tag">图/视</span>
+                  <select class="select-input mono" id="select-env-sd-backend"></select>
+                  <button class="btn-secondary btn-xs env-rt-btn" id="btn-env-install-sd">安装</button>
+                </div>
+                <div class="env-runtime-row">
+                  <span class="env-rt-tag">语音</span>
+                  <select class="select-input mono" id="select-env-audio-backend"></select>
+                  <button class="btn-secondary btn-xs env-rt-btn" id="btn-env-install-audio">安装</button>
+                </div>
               </div>
             </div>
           </div>
