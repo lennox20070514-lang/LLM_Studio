@@ -44,8 +44,11 @@ export const api = {
     });
   },
 
-  async stopModel() {
-    const res = await request('/api/models/stop', { method: 'POST' });
+  async stopModel(category = 'all') {
+    const res = await request('/api/models/stop', {
+      method: 'POST',
+      body: JSON.stringify({ category })
+    });
     return res.snapshot;
   },
 
@@ -165,6 +168,20 @@ export const api = {
     return request('/api/runtime/install', {
       method: 'POST',
       body: JSON.stringify({ backend: backend || null })
+    });
+  },
+
+  installSdRuntime(backend) {
+    return request('/api/sd-runtime/install', {
+      method: 'POST',
+      body: JSON.stringify({ backend: backend || null })
+    });
+  },
+
+  generateImage({ prompt, size }) {
+    return request('/api/images/generate', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, size })
     });
   },
 

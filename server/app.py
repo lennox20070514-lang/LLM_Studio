@@ -34,9 +34,11 @@ from server.downloader import (
     search_models_paginated,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
-from server.paths import DATA_DIR, GATEWAY_LOG, WEB_DIR
+from server.paths import DATA_DIR, GATEWAY_LOG, IMAGES_OUT_DIR, WEB_DIR
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 from server.runtime_installer import RuntimeInstaller
+from server.sd_installer import SdRuntimeInstaller
+from server.sd_runtime import IMAGE_BUNDLES_BY_ID, SdRuntime, discover_image_models
 from server.updater import AppUpdater
 from server.version import APP_NAME, APP_VERSION, GITHUB_URL
 
@@ -44,9 +46,14 @@ GATEWAY_PORT = 8787
 
 db = StationDB()
 runtime = LlamaRuntime()
+sd_runtime = SdRuntime()
 downloads = DownloadManager()
 runtime_installer = RuntimeInstaller()
+sd_installer = SdRuntimeInstaller()
 updater = AppUpdater()
+
+_last_evicted_llm_id: str | None = None
+_swap_lock = asyncio.Lock()
 
 _window_activator: Callable[[], bool] | None = None
 
@@ -73,6 +80,7 @@ async def lifespan(_app: FastAPI):
     updater.check_async()
     yield
     runtime.stop()
+    sd_runtime.stop()
 
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
@@ -100,6 +108,7 @@ async def normalize_and_log(request: Request, call_next):
         "/completions",
         "/responses",
         "/embeddings",
+        "/images/generations",
         "/models",
         "/event_logging/",
         "/api/hello",
@@ -117,9 +126,13 @@ async def normalize_and_log(request: Request, call_next):
     return resp
 
 
-def _collect_unified_downloads(rt_status: dict[str, Any], upd_status: dict[str, Any]) -> list[dict[str, Any]]:
+def _collect_unified_downloads(
+    rt_status: dict[str, Any],
+    sd_status: dict[str, Any],
+    upd_status: dict[str, Any],
+) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    # Runtime install task
+    # llama.cpp runtime install task
     if rt_status.get("status") in ("installing", "done", "cancelled", "error"):
         st_map = {"installing": "downloading"}
         items.append(
@@ -132,6 +145,21 @@ def _collect_unified_downloads(rt_status: dict[str, Any], upd_status: dict[str, 
                 "speedMb": rt_status.get("speedMb", 0.0),
                 "stage": rt_status.get("stage", ""),
                 "error": rt_status.get("error"),
+            }
+        )
+    # stable-diffusion.cpp runtime install task
+    if sd_status.get("status") in ("installing", "done", "cancelled", "error"):
+        st_map = {"installing": "downloading"}
+        items.append(
+            {
+                "id": "__sd_runtime__",
+                "name": f"sd.cpp ({sd_status.get('backend') or 'vulkan'})",
+                "kind": "runtime",
+                "status": st_map.get(sd_status["status"], sd_status["status"]),
+                "pct": sd_status.get("pct", 0),
+                "speedMb": sd_status.get("speedMb", 0.0),
+                "stage": sd_status.get("stage", ""),
+                "error": sd_status.get("error"),
             }
         )
     # Self-update download task
@@ -148,7 +176,7 @@ def _collect_unified_downloads(rt_status: dict[str, Any], upd_status: dict[str, 
                 "error": upd_status.get("error"),
             }
         )
-    # GGUF model downloads
+    # Model & bundle downloads
     for task in downloads.get_active().values():
         items.append(task)
     return items
@@ -157,15 +185,17 @@ def _collect_unified_downloads(rt_status: dict[str, Any], upd_status: dict[str, 
 def _build_snapshot() -> dict[str, Any]:
     settings = db.get_settings()
     hw = get_hardware_snapshot()
-    discovered = discover_gguf_models(settings["downloadDir"])
+    discovered_llm = discover_gguf_models(settings["downloadDir"])
+    discovered_img = discover_image_models(settings["downloadDir"])
     stats_map = db.get_all_model_stats()
-    running_ids = runtime.get_running_ids()
+    running_ids = runtime.get_running_ids() + sd_runtime.get_running_ids()
     rt_status = runtime_installer.get_status(hw["gpu"], hw["driver"])
+    sd_status = sd_installer.get_status(hw["gpu"])
     upd_status = updater.get_status()
 
     models = []
     benchmarks: dict[str, Any] = {}
-    for m in discovered:
+    for m in discovered_llm:
         st = stats_map.get(m["id"], {})
         if st.get("bench"):
             benchmarks[m["id"]] = st["bench"]
@@ -184,6 +214,18 @@ def _build_snapshot() -> dict[str, Any]:
                 "cacheHit": st.get("cacheHit", 0.0),
             }
         )
+    for im in discovered_img:
+        models.append(
+            {
+                "id": im["id"],
+                "category": "image",
+                "name": im["name"],
+                "vramGb": im["vramGb"],
+                "sizeGb": im["sizeGb"],
+                "estMetric": im.get("estMetric", "~5s/图"),
+                "defaultSize": im.get("defaultSize", "1024x1024"),
+            }
+        )
 
     lan_ip = hw.get("lanIp") or "127.0.0.1"
     return {
@@ -192,7 +234,10 @@ def _build_snapshot() -> dict[str, Any]:
             "version": APP_VERSION,
             "githubUrl": GITHUB_URL,
         },
-        "hardware": hw,
+        "hardware": {
+            **hw,
+            "sdRuntime": "stable-diffusion.cpp" if sd_status["installed"] else "未安装",
+        },
         "vramUsedGb": hw["vramUsedGb"],
         "gateway": {
             "baseUrl": f"http://127.0.0.1:{GATEWAY_PORT}/v1",
@@ -214,12 +259,13 @@ def _build_snapshot() -> dict[str, Any]:
         "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
         "downloads": downloads.get_active(),
-        "downloadQueue": _collect_unified_downloads(rt_status, upd_status),
+        "downloadQueue": _collect_unified_downloads(rt_status, sd_status, upd_status),
         "runtime": rt_status,
+        "sdRuntime": sd_status,
         "update": upd_status,
         "runningModelIds": running_ids,
         "activeConfig": {
-            "ctxSize": runtime.active_ctx_size if running_ids else settings["ctxSize"],
+            "ctxSize": runtime.active_ctx_size if runtime.get_running_ids() else settings["ctxSize"],
             "thinking": settings["thinking"],
         },
         "benchmarks": benchmarks,
@@ -241,14 +287,16 @@ def api_snapshot():
 def api_telemetry():
     hw = get_hardware_snapshot()
     rt_status = runtime_installer.get_status(hw["gpu"], hw["driver"])
+    sd_status = sd_installer.get_status(hw["gpu"])
     upd_status = updater.get_status()
     return {
         "vramUsedGb": hw["vramUsedGb"],
         "vramTotalGb": hw["vramTotalGb"],
-        "runningModelIds": runtime.get_running_ids(),
+        "runningModelIds": runtime.get_running_ids() + sd_runtime.get_running_ids(),
         "downloads": downloads.get_active(),
-        "downloadQueue": _collect_unified_downloads(rt_status, upd_status),
+        "downloadQueue": _collect_unified_downloads(rt_status, sd_status, upd_status),
         "runtime": rt_status,
+        "sdRuntime": sd_status,
         "update": upd_status,
     }
 
@@ -269,6 +317,8 @@ def api_resume_download(task_id: str):
 def api_cancel_download(task_id: str):
     if task_id == "__runtime__":
         runtime_installer.cancel()
+    elif task_id == "__sd_runtime__":
+        sd_installer.cancel()
     elif task_id == "__update__":
         updater.cancel_download()
     else:
@@ -319,6 +369,7 @@ def api_get_logs(lines: int = 80):
         pass
     return {
         "llama": runtime.get_log_tail(n),
+        "sd": sd_runtime.get_log_tail(n),
         "gateway": gw_tail,
     }
 
@@ -327,6 +378,7 @@ def api_get_logs(lines: int = 80):
 def api_clear_downloads():
     downloads.clear_finished()
     runtime_installer.clear_finished()
+    sd_installer.clear_finished()
     return {"snapshot": _build_snapshot()}
 
 
@@ -350,19 +402,34 @@ def api_apply_update():
 @app.delete("/api/models/{model_id}")
 async def api_delete_model(model_id: str):
     settings = db.get_settings()
-    discovered = discover_gguf_models(settings["downloadDir"])
-    target = next((m for m in discovered if m["id"] == model_id), None)
-    if not target:
-        raise HTTPException(status_code=404, detail="模型不存在")
-    if runtime.is_alive() and runtime.active_model_id == model_id:
-        await asyncio.to_thread(runtime.stop)
-    p = Path(target["path"])
-    try:
-        if p.exists():
-            p.unlink()
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"删除模型文件失败: {exc}") from exc
-    return {"snapshot": _build_snapshot()}
+    discovered_llm = discover_gguf_models(settings["downloadDir"])
+    target_llm = next((m for m in discovered_llm if m["id"] == model_id), None)
+    if target_llm:
+        if runtime.is_alive() and runtime.active_model_id == model_id:
+            await asyncio.to_thread(runtime.stop)
+        p = Path(target_llm["path"])
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"删除模型文件失败: {exc}") from exc
+        return {"snapshot": _build_snapshot()}
+
+    discovered_img = discover_image_models(settings["downloadDir"])
+    target_img = next((m for m in discovered_img if m["id"] == model_id), None)
+    if target_img:
+        if sd_runtime.is_alive() and sd_runtime.active_model_id == model_id:
+            await asyncio.to_thread(sd_runtime.stop)
+        # Remove primary weight file while preserving shared VAEs/encoders used by other bundles
+        p = Path(target_img["primaryPath"])
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"删除图像模型失败: {exc}") from exc
+        return {"snapshot": _build_snapshot()}
+
+    raise HTTPException(status_code=404, detail="模型不存在")
 
 
 class InstallRuntimeReq(BaseModel):
@@ -385,35 +452,116 @@ async def api_install_runtime(req: InstallRuntimeReq):
     return {"runtime": task, "snapshot": _build_snapshot()}
 
 
+@app.post("/api/sd-runtime/install")
+async def api_install_sd_runtime(req: InstallRuntimeReq):
+    if sd_runtime.is_alive():
+        await asyncio.to_thread(sd_runtime.stop)
+    hw = get_hardware_snapshot()
+    settings = db.get_settings()
+    st = sd_installer.get_status(hw["gpu"])
+    backend = req.backend or st["recommended"]
+    try:
+        task = sd_installer.start_install(backend, settings["activeMirror"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"sdRuntime": task, "snapshot": _build_snapshot()}
+
+
+async def _ensure_vram_for_image(target_img: dict[str, Any]) -> list[str]:
+    global _last_evicted_llm_id
+    swapped: list[str] = []
+    if sd_runtime.is_alive() and sd_runtime.active_model_name and sd_runtime.active_model_id != target_img["id"]:
+        swapped.append(sd_runtime.active_model_name)
+
+    hw = get_hardware_snapshot()
+    free_gb = max(0.0, hw["vramTotalGb"] - hw["vramUsedGb"])
+    need_gb = float(target_img.get("vramGb") or 6.0)
+    if runtime.is_alive() and free_gb < need_gb + 0.5:
+        settings = db.get_settings()
+        if not settings["smartModality"]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"当前显存剩余不足（约 {free_gb:.1f} GB），请先停止语言模型或开启「智能模态」",
+            )
+        _last_evicted_llm_id = runtime.active_model_id
+        if runtime.active_model_name:
+            swapped.append(runtime.active_model_name)
+        await asyncio.to_thread(runtime.stop)
+        await asyncio.sleep(0.4)
+    return swapped
+
+
+async def _ensure_vram_for_llm(target_llm: dict[str, Any], ctx_size: int) -> list[str]:
+    global _last_evicted_llm_id
+    swapped: list[str] = []
+    if runtime.is_alive() and runtime.active_model_name and runtime.active_model_id != target_llm["id"]:
+        swapped.append(runtime.active_model_name)
+
+    hw = get_hardware_snapshot()
+    free_gb = max(0.0, hw["vramTotalGb"] - hw["vramUsedGb"])
+    est_need = float(target_llm.get("vramGb") or 6.0) + (0.95 if target_llm.get("sizeGb", 0) > 7 else 0.55) * (ctx_size / 16384.0)
+    if sd_runtime.is_alive() and free_gb < est_need + 0.5:
+        settings = db.get_settings()
+        if not settings["smartModality"]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"当前图像模型占用显存（剩余约 {free_gb:.1f} GB），请先停止图像模型或开启「智能模态」",
+            )
+        if sd_runtime.active_model_name:
+            swapped.append(sd_runtime.active_model_name)
+        await asyncio.to_thread(sd_runtime.stop)
+        await asyncio.sleep(0.4)
+    _last_evicted_llm_id = None
+    return swapped
+
+
 class StartModelReq(BaseModel):
     modelId: str
 
 
 @app.post("/api/models/start")
 async def api_start_model(req: StartModelReq):
-    settings = db.get_settings()
-    discovered = discover_gguf_models(settings["downloadDir"])
-    target = next((m for m in discovered if m["id"] == req.modelId), None)
-    if not target:
+    async with _swap_lock:
+        settings = db.get_settings()
+        discovered_llm = discover_gguf_models(settings["downloadDir"])
+        target_llm = next((m for m in discovered_llm if m["id"] == req.modelId), None)
+        if target_llm:
+            saved_ctx = db.get_model_ctx(target_llm["id"])
+            ctx = saved_ctx or target_llm["defaultCtx"]
+            db.set_setting("ctx_size", str(ctx))
+            swapped = await _ensure_vram_for_llm(target_llm, ctx)
+            try:
+                await asyncio.to_thread(runtime.start, target_llm, ctx)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {"swapped": swapped, "ctxSize": ctx, "snapshot": _build_snapshot()}
+
+        discovered_img = discover_image_models(settings["downloadDir"])
+        target_img = next((m for m in discovered_img if m["id"] == req.modelId), None)
+        if target_img:
+            swapped = await _ensure_vram_for_image(target_img)
+            try:
+                await asyncio.to_thread(sd_runtime.start, target_img)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {"swapped": swapped, "snapshot": _build_snapshot()}
+
         raise HTTPException(status_code=404, detail="模型不存在")
 
-    prev_name = runtime.active_model_name if runtime.is_alive() else None
-    swapped = [prev_name] if prev_name and prev_name != target["name"] else []
-    saved_ctx = db.get_model_ctx(target["id"])
-    ctx = saved_ctx or target["defaultCtx"]
-    db.set_setting("ctx_size", str(ctx))
 
-    try:
-        await asyncio.to_thread(runtime.start, target, ctx)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-    return {"swapped": swapped, "ctxSize": ctx, "snapshot": _build_snapshot()}
+class StopModelReq(BaseModel):
+    category: str | None = None  # llm | image | all
 
 
 @app.post("/api/models/stop")
-async def api_stop_model():
-    await asyncio.to_thread(runtime.stop)
+async def api_stop_model(req: StopModelReq | None = None):
+    global _last_evicted_llm_id
+    cat = (req.category if req else None) or "all"
+    if cat in ("llm", "all"):
+        _last_evicted_llm_id = None
+        await asyncio.to_thread(runtime.stop)
+    if cat in ("image", "all"):
+        await asyncio.to_thread(sd_runtime.stop)
     return {"snapshot": _build_snapshot()}
 
 
@@ -507,7 +655,7 @@ class QuickChatReq(BaseModel):
 
 @app.post("/api/chat/stream")
 async def api_quick_chat_stream(req: QuickChatReq):
-    active_id = _require_running_llm()
+    active_id = await _require_running_llm_or_restore()
     settings = db.get_settings()
     think_on = settings["thinking"] if req.thinking is None else bool(req.thinking)
     payload = {
@@ -579,15 +727,89 @@ async def api_ping_mirrors():
     return {"mirrors": mirrors, "snapshot": _build_snapshot()}
 
 
+class GenerateImageReq(BaseModel):
+    prompt: str
+    size: str | None = None
+    n: int = 1
+    negative_prompt: str = ""
+    steps: int | None = None
+    cfg_scale: float | None = None
+    seed: int | None = None
+    model: str | None = None
+    response_format: str = "b64_json"
+
+
+async def _ensure_running_image_model(preferred_id: str | None = None) -> list[str]:
+    async with _swap_lock:
+        if sd_runtime.is_alive():
+            if not preferred_id or preferred_id in ("local", sd_runtime.active_model_id):
+                return []
+        settings = db.get_settings()
+        imgs = discover_image_models(settings["downloadDir"])
+        if not imgs:
+            raise HTTPException(
+                status_code=503,
+                detail="尚未下载图像模型，请先在「模型 → 图像」页点击 + 下载并启用一个图像模型",
+            )
+        target = next((m for m in imgs if m["id"] == preferred_id), None) or imgs[0]
+        swapped = await _ensure_vram_for_image(target)
+        try:
+            await asyncio.to_thread(sd_runtime.start, target)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return swapped
+
+
+@app.post("/api/images/generate")
+async def api_quick_generate_image(req: GenerateImageReq):
+    if not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="请输入生图提示词")
+    swapped = await _ensure_running_image_model(req.model)
+    try:
+        res = await asyncio.to_thread(
+            sd_runtime.generate,
+            req.prompt.strip(),
+            req.size,
+            req.n,
+            req.negative_prompt,
+            req.steps,
+            req.cfg_scale,
+            req.seed,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {**res, "swapped": swapped, "snapshot": _build_snapshot()}
+
+
+@app.get("/api/outputs/images/{filename}")
+def api_get_output_image(filename: str):
+    safe = Path(filename).name
+    target = (IMAGES_OUT_DIR / safe).resolve()
+    if not str(target).startswith(str(IMAGES_OUT_DIR.resolve())) or not target.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(target, media_type="image/png")
+
+
 @app.post("/api/models/download")
 def api_download_model(req: DownloadReq):
-    if req.category != "llm":
-        raise HTTPException(
-            status_code=400, detail="多模态推理引擎将在 Phase 2 接入，当前支持语言模型下载"
-        )
     settings = db.get_settings()
     dest_dir = Path(settings["downloadDir"])
     mirror_id = settings["activeMirror"]
+
+    if req.category == "image":
+        bid = req.catalogId or req.modelId
+        if bid and bid in IMAGE_BUNDLES_BY_ID:
+            task = downloads.start_bundle_download(IMAGE_BUNDLES_BY_ID[bid], mirror_id, dest_dir)
+            return {"task": task, "snapshot": _build_snapshot()}
+        raise HTTPException(
+            status_code=400,
+            detail="请从图像精选列表选择一键配套模型（自动配齐 VAE 与文本编码器）",
+        )
+
+    if req.category != "llm":
+        raise HTTPException(
+            status_code=400, detail="语音与视频推理引擎将在后续版本接入，当前已支持语言与图像模型"
+        )
 
     if req.repo and req.file:
         mid = req.modelId or req.catalogId or req.file.replace(".gguf", "").lower()
@@ -721,6 +943,27 @@ def _require_running_llm() -> str:
             },
         )
     return runtime.active_model_id
+
+
+async def _require_running_llm_or_restore() -> str:
+    global _last_evicted_llm_id
+    if runtime.is_alive() and runtime.active_model_id:
+        return runtime.active_model_id
+    async with _swap_lock:
+        if runtime.is_alive() and runtime.active_model_id:
+            return runtime.active_model_id
+        settings = db.get_settings()
+        if settings["smartModality"] and _last_evicted_llm_id:
+            discovered = discover_gguf_models(settings["downloadDir"])
+            target = next((m for m in discovered if m["id"] == _last_evicted_llm_id), None)
+            if target:
+                saved_ctx = db.get_model_ctx(target["id"])
+                ctx = saved_ctx or target["defaultCtx"]
+                await _ensure_vram_for_llm(target, ctx)
+                await asyncio.to_thread(runtime.start, target, ctx)
+                _last_evicted_llm_id = None
+                return target["id"]
+    return _require_running_llm()
 
 
 @app.get("/v1/models")
@@ -897,7 +1140,7 @@ async def _proxy_llm_post(
     protocol: str,
 ) -> Any:
     key_info = _authenticate_v1(request)
-    active_id = _require_running_llm()
+    active_id = await _require_running_llm_or_restore()
     body = await request.json()
     settings = db.get_settings()
 
@@ -1030,7 +1273,7 @@ async def v1_anthropic_messages(request: Request):
 @app.post("/v1/messages/count_tokens")
 async def v1_anthropic_count_tokens(request: Request):
     _authenticate_v1(request)
-    active_id = _require_running_llm()
+    active_id = await _require_running_llm_or_restore()
     body = await request.json()
     body["model"] = active_id
     body = _sanitize_payload(body, "anthropic", False)
@@ -1057,12 +1300,52 @@ async def v1_openai_completions(request: Request):
 @app.post("/v1/embeddings")
 async def v1_openai_embeddings(request: Request):
     _authenticate_v1(request)
-    active_id = _require_running_llm()
+    active_id = await _require_running_llm_or_restore()
     body = await request.json()
     body["model"] = active_id
     async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
         upstream = await client.post(f"{INTERNAL_BASE}/v1/embeddings", json=body)
     return JSONResponse(status_code=upstream.status_code, content=upstream.json())
+
+
+@app.post("/v1/images/generations")
+async def v1_images_generations(request: Request):
+    _authenticate_v1(request)
+    body = await request.json()
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": "prompt is required", "type": "invalid_request_error"}},
+        )
+    req_model = body.get("model")
+    pref_id = None if (not req_model or req_model in ("local", "dall-e-3", "gpt-image-1")) else str(req_model)
+    await _ensure_running_image_model(pref_id)
+
+    size = body.get("size")
+    n = int(body.get("n") or 1)
+    neg = str(body.get("negative_prompt") or "")
+    steps = body.get("steps")
+    cfg = body.get("cfg_scale")
+    seed = body.get("seed")
+    fmt = str(body.get("response_format") or "b64_json").lower()
+
+    try:
+        res = await asyncio.to_thread(sd_runtime.generate, prompt, size, n, neg, steps, cfg, seed)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": {"message": str(exc), "type": "server_error"}},
+        ) from exc
+
+    base_host = str(request.base_url).rstrip("/")
+    data_out = []
+    for item in res["data"]:
+        if fmt == "url" and item.get("url"):
+            data_out.append({"url": f"{base_host}{item['url']}"})
+        else:
+            data_out.append({"b64_json": item.get("b64_json", "")})
+    return {"created": res["created"], "data": data_out}
 
 
 @app.api_route("/api/hello", methods=["GET", "HEAD"])

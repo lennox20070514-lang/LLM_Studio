@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from server.sd_runtime import IMAGE_BUNDLES, resolve_bundle_file_path
 from server.version import APP_VERSION
 
 USER_AGENT = f"LLM-Studio/{APP_VERSION}"
@@ -269,12 +270,17 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
         {"id": "faster-whisper", "name": "faster-whisper", "author": "Systran", "vramGb": 1.8, "estMetric": "Phase 2"},
     ],
     "image": [
-        {"id": "flux-schnell-fp8", "name": "FLUX.1 schnell", "author": "black-forest-labs", "vramGb": 8.6, "estMetric": "Phase 2"},
-        {"id": "flux-1-dev", "name": "FLUX.1 dev", "author": "black-forest-labs", "vramGb": 11.4, "estMetric": "Phase 2"},
-        {"id": "flux-2-klein-4b", "name": "FLUX.2 Klein 4B", "author": "Comfy-Org", "vramGb": 5.2, "estMetric": "Phase 2"},
-        {"id": "qwen-image-q4", "name": "Qwen-Image", "author": "Qwen", "vramGb": 9.2, "estMetric": "Phase 2"},
-        {"id": "sd-3.5-medium", "name": "Stable Diffusion 3.5 Medium", "author": "stabilityai", "vramGb": 6.8, "estMetric": "Phase 2"},
-        {"id": "sdxl-turbo", "name": "SDXL Turbo", "author": "stabilityai", "vramGb": 5.4, "estMetric": "Phase 2"},
+        {
+            "id": b["id"],
+            "name": b["name"],
+            "author": b["author"],
+            "vramGb": b["vramGb"],
+            "sizeGb": b["sizeGb"],
+            "estMetric": b["estMetric"],
+            "ready": True,
+            "componentCount": len(b["files"]),
+        }
+        for b in IMAGE_BUNDLES
     ],
     "video": [
         {"id": "wan-2.2-5b", "name": "Wan 2.2 5B", "author": "Wan-AI", "vramGb": 9.8, "estMetric": "Phase 2"},
@@ -1088,11 +1094,20 @@ class DownloadManager:
             self._pauses[task_id] = pause_evt
             self._active_resps[task_id] = []
             task.update({"status": "downloading", "stage": "继续下载…", "speedMb": 0.0, "error": None})
-            urls = list(meta["urls"])
+            is_bundle = meta.get("kind") == "bundle"
+            jobs = meta.get("jobs") if is_bundle else None
+            urls = list(meta["urls"]) if not is_bundle else []
             dest = Path(meta["dest"])
-        t = threading.Thread(
-            target=self._run_download, args=(task_id, urls, dest, cancel_evt, pause_evt), daemon=True
-        )
+        if is_bundle and jobs:
+            t = threading.Thread(
+                target=self._run_bundle_download,
+                args=(task_id, jobs, cancel_evt, pause_evt),
+                daemon=True,
+            )
+        else:
+            t = threading.Thread(
+                target=self._run_download, args=(task_id, urls, dest, cancel_evt, pause_evt), daemon=True
+            )
         t.start()
         return True
 
@@ -1182,6 +1197,346 @@ class DownloadManager:
         )
         t.start()
         return dict(task)
+
+    def start_bundle_download(
+        self,
+        bundle: dict[str, Any],
+        mirror_id: str,
+        dest_dir: Path,
+    ) -> dict[str, Any]:
+        model_id = bundle["id"]
+        name = bundle["name"]
+        order = (
+            ["modelscope", "hf-mirror", "huggingface"]
+            if mirror_id == "modelscope"
+            else ["hf-mirror", "huggingface", "modelscope"]
+            if mirror_id == "hf-mirror"
+            else ["huggingface", "hf-mirror", "modelscope"]
+        )
+        image_root = dest_dir / "image"
+        file_jobs: list[dict[str, Any]] = []
+        for fs in bundle["files"]:
+            dest = resolve_bundle_file_path(image_root, fs)
+            urls = [build_download_url(m, fs["repo"], fs["file"]) for m in order]
+            file_jobs.append(
+                {
+                    "label": Path(fs["file"]).name,
+                    "urls": urls,
+                    "dest": str(dest),
+                    "estBytes": int(float(fs.get("sizeGb") or 1.0) * (1024**3)),
+                }
+            )
+
+        with self._lock:
+            if model_id in self._tasks and self._tasks[model_id]["status"] == "downloading":
+                return dict(self._tasks[model_id])
+            cancel_evt = threading.Event()
+            pause_evt = threading.Event()
+            self._cancels[model_id] = cancel_evt
+            self._pauses[model_id] = pause_evt
+            self._active_resps[model_id] = []
+            self._meta[model_id] = {
+                "kind": "bundle",
+                "jobs": file_jobs,
+                "dest": file_jobs[0]["dest"],
+            }
+            est_total_mb = round(sum(j["estBytes"] for j in file_jobs) / (1024**2), 1)
+            task = {
+                "id": model_id,
+                "name": name,
+                "kind": "model",
+                "status": "downloading",
+                "pct": 0,
+                "speedMb": 0.0,
+                "downloadedMb": 0.0,
+                "totalMb": est_total_mb,
+                "stage": f"准备下载 ({len(file_jobs)} 个组件)…",
+                "error": None,
+                "startedAt": int(time.time()),
+            }
+            self._tasks[model_id] = task
+
+        t = threading.Thread(
+            target=self._run_bundle_download,
+            args=(model_id, file_jobs, cancel_evt, pause_evt),
+            daemon=True,
+        )
+        t.start()
+        return dict(task)
+
+    def _run_bundle_download(
+        self,
+        model_id: str,
+        file_jobs: list[dict[str, Any]],
+        cancel_evt: threading.Event,
+        pause_evt: threading.Event,
+    ) -> None:
+        def check_stop() -> None:
+            if cancel_evt.is_set():
+                raise InterruptedError("cancelled")
+            if pause_evt.is_set():
+                raise _DownloadPaused("paused")
+
+        total_est = max(1, sum(j["estBytes"] for j in file_jobs))
+        completed_bytes = 0
+        current_dest: Path | None = None
+
+        try:
+            for idx, job in enumerate(file_jobs):
+                check_stop()
+                dest = Path(job["dest"])
+                current_dest = dest
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with self._lock:
+                    if model_id in self._meta:
+                        self._meta[model_id]["dest"] = str(dest)
+
+                # Reuse already-downloaded shared VAE/encoder cleanly
+                if dest.exists() and dest.stat().st_size > 1024 * 1024:
+                    completed_bytes += dest.stat().st_size
+                    pct = min(99, int(completed_bytes * 100 / max(total_est, completed_bytes)))
+                    self._update_progress(
+                        model_id,
+                        cancel_evt,
+                        pause_evt,
+                        pct=pct,
+                        downloadedMb=round(completed_bytes / (1024**2), 1),
+                        stage=f"复用已有组件 ({idx + 1}/{len(file_jobs)})…",
+                    )
+                    continue
+
+                self._update_progress(
+                    model_id,
+                    cancel_evt,
+                    pause_evt,
+                    stage=f"组件 {idx + 1}/{len(file_jobs)} · {job['label']}",
+                )
+
+                url = job.get("resolved_url")
+                total = int(job.get("total") or 0)
+                supports_ranges = bool(job.get("supports_ranges"))
+                last_err = None
+                if not url:
+                    for cand_url in job["urls"]:
+                        check_stop()
+                        try:
+                            req = urllib.request.Request(
+                                cand_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
+                            )
+                            with urllib.request.urlopen(req, timeout=12) as resp:
+                                cr = resp.headers.get("Content-Range") or ""
+                                total = (
+                                    int(cr.split("/")[-1])
+                                    if "/" in cr
+                                    else int(resp.headers.get("Content-Length") or 0)
+                                )
+                                supports_ranges = resp.status == 206
+                                url = cand_url
+                                break
+                        except Exception as exc:
+                            last_err = exc
+                            continue
+                    check_stop()
+                    if not url:
+                        raise RuntimeError(f"无法下载 {job['label']}: {last_err}")
+                    job["resolved_url"] = url
+                    job["total"] = total
+                    job["supports_ranges"] = supports_ranges
+
+                if total > 0:
+                    total_est = max(1, total_est - job["estBytes"] + total)
+                    job["estBytes"] = total
+                    self._update_progress(
+                        model_id, cancel_evt, pause_evt, totalMb=round(total_est / (1024**2), 1)
+                    )
+
+                threads = 8 if supports_ranges and total > 16 * 1024 * 1024 else 1
+                t0 = time.time()
+                file_done = [0]
+                ses_bytes = [0]
+                b_lock = threading.Lock()
+
+                def report_bundle() -> None:
+                    cur_all = completed_bytes + file_done[0]
+                    pct = min(99, int(cur_all * 100 / max(total_est, 1)))
+                    spd = ses_bytes[0] / max(time.time() - t0, 0.1) / (1024**2)
+                    self._update_progress(
+                        model_id,
+                        cancel_evt,
+                        pause_evt,
+                        pct=pct,
+                        speedMb=round(spd, 2),
+                        downloadedMb=round(cur_all / (1024**2), 1),
+                    )
+
+                if threads == 1:
+                    tmp = Path(f"{dest}.downloading")
+                    existing = tmp.stat().st_size if (supports_ranges and tmp.exists()) else 0
+                    if total and existing >= total:
+                        existing = 0
+                    file_done[0] = existing
+                    headers = {"User-Agent": USER_AGENT}
+                    if existing > 0 and supports_ranges:
+                        headers["Range"] = f"bytes={existing}-"
+                    r = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(r, timeout=25) as resp, open(
+                        tmp, "ab" if existing else "wb"
+                    ) as f:
+                        with self._lock:
+                            self._active_resps.setdefault(model_id, []).append(resp)
+                        while True:
+                            check_stop()
+                            buf = resp.read(64 * 1024)
+                            if not buf:
+                                break
+                            f.write(buf)
+                            file_done[0] += len(buf)
+                            ses_bytes[0] += len(buf)
+                            report_bundle()
+                    tmp.replace(dest)
+                else:
+                    chunk_size = total // threads
+                    ranges = [
+                        (i * chunk_size, total - 1 if i == threads - 1 else (i + 1) * chunk_size - 1)
+                        for i in range(threads)
+                    ]
+
+                    def fetch_part(s: int, e: int) -> None:
+                        part = Path(f"{dest}.part{s}")
+                        existing = part.stat().st_size if part.exists() else 0
+                        expected = e - s + 1
+                        if existing == expected:
+                            with b_lock:
+                                file_done[0] += existing
+                            return
+                        if existing > expected:
+                            part.unlink(missing_ok=True)
+                            existing = 0
+                        if existing > 0:
+                            with b_lock:
+                                file_done[0] += existing
+                        for attempt in range(6):
+                            check_stop()
+                            try:
+                                r = urllib.request.Request(
+                                    url,
+                                    headers={
+                                        "User-Agent": USER_AGENT,
+                                        "Range": f"bytes={s + existing}-{e}",
+                                    },
+                                )
+                                with urllib.request.urlopen(r, timeout=25) as resp, open(
+                                    part, "ab" if existing else "wb"
+                                ) as f:
+                                    with self._lock:
+                                        self._active_resps.setdefault(model_id, []).append(resp)
+                                    while True:
+                                        check_stop()
+                                        buf = resp.read(64 * 1024)
+                                        if not buf:
+                                            break
+                                        f.write(buf)
+                                        existing += len(buf)
+                                        with b_lock:
+                                            file_done[0] += len(buf)
+                                            ses_bytes[0] += len(buf)
+                                        report_bundle()
+                                if existing == expected:
+                                    return
+                            except (InterruptedError, _DownloadPaused):
+                                raise
+                            except Exception:
+                                check_stop()
+                                if attempt == 5:
+                                    raise
+                                time.sleep(2 * (attempt + 1))
+
+                    pool = concurrent.futures.ThreadPoolExecutor(max_workers=threads)
+                    futs = [pool.submit(fetch_part, s, e) for s, e in ranges]
+                    first_err: BaseException | None = None
+                    try:
+                        for fut in futs:
+                            try:
+                                fut.result()
+                            except BaseException as exc:
+                                if first_err is None:
+                                    first_err = exc
+                                if cancel_evt.is_set() or pause_evt.is_set():
+                                    break
+                    finally:
+                        if cancel_evt.is_set() or pause_evt.is_set():
+                            self._close_active_resps(model_id)
+                            pool.shutdown(wait=False, cancel_futures=True)
+                        else:
+                            pool.shutdown(wait=True)
+                    check_stop()
+                    if first_err is not None:
+                        raise first_err
+
+                    tmp_out = Path(f"{dest}.merging")
+                    with open(tmp_out, "wb") as out_f:
+                        for s, _ in ranges:
+                            check_stop()
+                            part = Path(f"{dest}.part{s}")
+                            with open(part, "rb") as in_f:
+                                while True:
+                                    buf = in_f.read(4 * 1024 * 1024)
+                                    if not buf:
+                                        break
+                                    out_f.write(buf)
+                    tmp_out.replace(dest)
+                    for s, _ in ranges:
+                        Path(f"{dest}.part{s}").unlink(missing_ok=True)
+
+                completed_bytes += dest.stat().st_size if dest.exists() else file_done[0]
+
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {
+                            "status": "done",
+                            "pct": 100,
+                            "speedMb": 0.0,
+                            "downloadedMb": round(completed_bytes / (1024**2), 1),
+                            "totalMb": round(completed_bytes / (1024**2), 1),
+                            "stage": "已完成",
+                        }
+                    )
+        except _DownloadPaused:
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "paused", "speedMb": 0.0, "stage": "已暂停", "error": None}
+                    )
+        except InterruptedError:
+            if current_dest is not None:
+                self._cleanup_partials(current_dest)
+            with self._lock:
+                if model_id in self._tasks:
+                    self._tasks[model_id].update(
+                        {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
+                    )
+        except Exception as exc:
+            if cancel_evt.is_set():
+                if current_dest is not None:
+                    self._cleanup_partials(current_dest)
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "cancelled", "speedMb": 0.0, "stage": "已取消", "error": None}
+                        )
+            elif pause_evt.is_set():
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "paused", "speedMb": 0.0, "stage": "已暂停", "error": None}
+                        )
+            else:
+                with self._lock:
+                    if model_id in self._tasks:
+                        self._tasks[model_id].update(
+                            {"status": "error", "speedMb": 0.0, "stage": "失败", "error": str(exc)}
+                        )
 
     def _cleanup_partials(self, dest: Path) -> None:
         for _ in range(3):

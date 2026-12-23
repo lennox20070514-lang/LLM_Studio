@@ -30,7 +30,10 @@ let isCheckingUpdate = false;
 let dlPopoverOpen = false;
 let themeDrawerOpen = false;
 let chatDrawerOpen = false;
+let chatMode = 'text';
+let chatImgSize = '1024x1024';
 let chatMessages = [];
+let chatImageEntries = [];
 let chatStreaming = false;
 let chatAbort = null;
 let chatLastTps = null;
@@ -523,44 +526,72 @@ function renderCtxSlider() {
 
 function renderRuntimeBanner() {
   const rt = snap.runtime;
+  const sd = snap.sdRuntime;
   const banner = $('#runtime-banner');
   if (!rt || !banner) return;
 
-  const isInstalling = rt.status === 'installing';
-  // Only prompt inside Models view when runtime is genuinely missing and not currently downloading;
-  // all active download progress / errors live folded inside the topbar Download Manager.
-  const showBanner = activeCategory === 'llm' && !rt.installed && !isInstalling;
+  const isLlmInstalling = rt.status === 'installing';
+  const isSdInstalling = Boolean(sd && sd.status === 'installing');
+
+  const showLlmBanner = activeCategory === 'llm' && !rt.installed && !isLlmInstalling;
+  const showSdBanner = activeCategory === 'image' && sd && !sd.installed && !isSdInstalling;
+  const showBanner = showLlmBanner || showSdBanner;
   banner.classList.toggle('hidden', !showBanner);
 
-  const populateSelect = (sel) => {
-    if (!sel || !rt.backends) return;
+  const populateSelect = (sel, info, installing) => {
+    if (!sel || !info || !info.backends) return;
     const prev = sel.value;
-    if (sel.options.length !== rt.backends.length) {
-      sel.innerHTML = rt.backends
+    const key = info.backends.map((b) => b.id).join(',');
+    if (sel.dataset.optsKey !== key) {
+      sel.dataset.optsKey = key;
+      sel.innerHTML = info.backends
         .map((b) => `<option value="${b.id}">${b.label}</option>`)
         .join('');
     }
-    sel.value = prev || rt.backend || rt.recommended || 'vulkan';
-    sel.disabled = isInstalling;
+    if (prev && info.backends.some((b) => b.id === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = info.backend || info.recommended || info.backends[0]?.id || '';
+    }
+    sel.disabled = installing;
   };
-  populateSelect($('#select-runtime-backend'));
-  populateSelect($('#select-env-backend'));
 
-  if (showBanner) {
+  if (showSdBanner && sd) {
+    populateSelect($('#select-runtime-backend'), sd, isSdInstalling);
+    $('#runtime-banner-title').textContent = `未检测到图像内核 · 推荐 ${sd.recommendedLabel || sd.recommended}`;
+    $('#btn-install-runtime').textContent = '一键安装';
+    $('#btn-install-runtime').dataset.rtKind = 'sd';
+  } else if (showLlmBanner) {
+    populateSelect($('#select-runtime-backend'), rt, isLlmInstalling);
     $('#runtime-banner-title').textContent = `未检测到推理内核 · 推荐 ${rt.recommendedLabel || rt.recommended}`;
     $('#btn-install-runtime').textContent = '一键安装';
+    $('#btn-install-runtime').dataset.rtKind = 'llm';
   }
 
+  populateSelect($('#select-env-backend'), rt, isLlmInstalling);
   const envBtn = $('#btn-env-install-runtime');
   const envState = $('#env-runtime-state');
   if (envBtn && envState) {
-    envBtn.disabled = isInstalling;
-    if (isInstalling) {
+    envBtn.disabled = isLlmInstalling;
+    if (isLlmInstalling) {
       envBtn.textContent = '安装中…';
       envState.textContent = `${rt.pct || 0}%`;
     } else {
       envBtn.textContent = rt.installed ? '更新 / 重装' : '一键安装';
       envState.textContent = rt.installed ? `推荐 ${rt.recommendedLabel || ''}` : '未安装';
+    }
+  }
+
+  if (sd) {
+    populateSelect($('#select-env-sd-backend'), sd, isSdInstalling);
+    const sdBtn = $('#btn-env-install-sd');
+    if (sdBtn) {
+      sdBtn.disabled = isSdInstalling;
+      sdBtn.textContent = isSdInstalling
+        ? `安装中 ${sd.pct || 0}%`
+        : sd.installed
+        ? '重装图像内核'
+        : '安装图像内核';
     }
   }
 }
@@ -855,7 +886,8 @@ function renderSettingsView() {
     ['显存', `${hw.vramTotalGb.toFixed(0)} GB`],
     ['内存', `${hw.ramGb} GB`],
     ['驱动 / CUDA', hw.driver],
-    ['推理内核', hw.runtime]
+    ['语言内核', hw.runtime],
+    ['图像内核', hw.sdRuntime || '未安装']
   ];
   $('#env-hw-list').innerHTML = rows
     .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${k}</span><span class="mono">${v}</span></div>`)
@@ -910,7 +942,7 @@ function renderSettingsView() {
     applyBtn.textContent = `更新至 v${upd.latestVersion}`;
     applyBtn.classList.remove('hidden');
   } else {
-    noteEl.textContent = upd.checkedAt ? '已是最新' : '';
+    noteEl.textContent = upd.noRelease ? '仓库尚未发布 Release' : upd.checkedAt ? '已是最新' : '';
     applyBtn.classList.add('hidden');
   }
 }
@@ -1019,6 +1051,24 @@ function renderCatalog() {
       }
     }
 
+    const canDirectDownload =
+      activeCategory === 'llm' || (activeCategory === 'image' && Boolean(item.ready));
+
+    let actionCtrl = '';
+    if (isDownloading) {
+      actionCtrl = `<span class="badge mono">下载中</span>`;
+    } else if (isPaused) {
+      actionCtrl = `<span class="badge mono">已暂停</span>`;
+    } else if (installed) {
+      actionCtrl = `<span class="badge">已下载</span>`;
+    } else if (canDirectDownload) {
+      actionCtrl = `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`;
+    } else if (item.repo) {
+      actionCtrl = `<a class="btn-ghost btn-xs link-btn" href="https://hf-mirror.com/${item.repo}" target="_blank" rel="noopener">查看</a>`;
+    } else {
+      actionCtrl = `<span class="badge">即将支持</span>`;
+    }
+
     row.innerHTML = `
       <div class="catalog-item-main">
         <div class="catalog-info">
@@ -1029,15 +1079,7 @@ function renderCatalog() {
           </div>
           <div class="catalog-meta mono">${sizeStr}约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
         </div>
-        ${
-          isDownloading
-            ? `<span class="badge mono">下载中</span>`
-            : isPaused
-            ? `<span class="badge mono">已暂停</span>`
-            : installed
-            ? `<span class="badge">已下载</span>`
-            : `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`
-        }
+        ${actionCtrl}
       </div>
       ${quantDrawerHtml}
     `;
@@ -1079,38 +1121,112 @@ function escapeHtml(s) {
 
 function renderChatHeader() {
   const activeLlm = snap ? getRunningModels('llm')[0] : null;
+  const activeImg = snap ? getRunningModels('image')[0] : null;
+  const installedImgs = snap ? snap.models.filter((m) => m.category === 'image') : [];
   const dot = $('#chat-status-dot');
   const nameEl = $('#chat-model-name');
   const tpsEl = $('#chat-tps-chip');
   const btn = $('#btn-chat-drawer');
   if (btn) btn.classList.toggle('open', chatDrawerOpen);
+
+  $$('#chat-mode-seg .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.chatMode === chatMode);
+  });
+  $$('#chat-size-seg .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.imgSize === chatImgSize);
+  });
+  $('#chat-img-bar')?.classList.toggle('hidden', chatMode !== 'image');
+
+  const inp = $('#chat-input');
+  if (inp) {
+    inp.placeholder = chatMode === 'image' ? '输入画面描述（支持中英文）' : '输入测试消息';
+  }
+
   if (!dot || !nameEl) return;
 
   dot.className = 'pulse-dot';
-  if (activeLlm) {
-    dot.classList.add('running');
-    nameEl.textContent = activeLlm.name;
-  } else {
-    nameEl.textContent = '未运行语言模型';
-  }
-  if (tpsEl) {
-    if (chatLastTps && chatLastTps > 0) {
-      tpsEl.textContent = `${chatLastTps.toFixed(1)} tok/s`;
-      tpsEl.classList.remove('hidden');
+  if (chatMode === 'image') {
+    if (activeImg) {
+      dot.classList.add('running');
+      nameEl.textContent = activeImg.name;
+    } else if (installedImgs.length) {
+      nameEl.textContent = `${installedImgs[0].name}（按需加载）`;
     } else {
-      tpsEl.classList.add('hidden');
+      nameEl.textContent = '未下载图像模型';
+    }
+    if (tpsEl) tpsEl.classList.add('hidden');
+  } else {
+    if (activeLlm) {
+      dot.classList.add('running');
+      nameEl.textContent = activeLlm.name;
+    } else {
+      nameEl.textContent = '未运行语言模型';
+    }
+    if (tpsEl) {
+      if (chatLastTps && chatLastTps > 0) {
+        tpsEl.textContent = `${chatLastTps.toFixed(1)} tok/s`;
+        tpsEl.classList.remove('hidden');
+      } else {
+        tpsEl.classList.add('hidden');
+      }
     }
   }
+
   const sendBtn = $('#btn-chat-send');
   if (sendBtn) {
-    sendBtn.textContent = chatStreaming ? '停止' : '发送';
-    sendBtn.disabled = !chatStreaming && !activeLlm;
+    if (chatMode === 'image') {
+      sendBtn.textContent = chatStreaming ? '生成中…' : '生成';
+      sendBtn.disabled = chatStreaming || !installedImgs.length;
+    } else {
+      sendBtn.textContent = chatStreaming ? '停止' : '发送';
+      sendBtn.disabled = !chatStreaming && !activeLlm;
+    }
   }
 }
 
 function renderChatMessages() {
   const box = $('#chat-messages');
   if (!box) return;
+
+  if (chatMode === 'image') {
+    const installedImgs = snap ? snap.models.filter((m) => m.category === 'image') : [];
+    if (!chatImageEntries.length) {
+      box.innerHTML = `<div class="chat-empty">${
+        installedImgs.length
+          ? '输入提示词直接测试生图，显存不足时智能模态会自动调度'
+          : '请先在「模型 → 图像」页点击 + 下载图像模型'
+      }</div>`;
+      return;
+    }
+    box.innerHTML = chatImageEntries
+      .map((entry) => {
+        const userHtml = `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(entry.prompt)}</div></div>`;
+        if (entry.loading) {
+          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble muted-text">正在生成图像…</div></div>`;
+        }
+        if (entry.error) {
+          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble">${escapeHtml(entry.error)}</div></div>`;
+        }
+        const imgSrc = entry.url || (entry.b64 ? `data:image/png;base64,${entry.b64}` : '');
+        const meta = `${entry.modelName || ''} · ${entry.size || ''} · ${entry.elapsedSec || 0}s`;
+        return `
+          ${userHtml}
+          <div class="chat-msg assistant">
+            <div class="chat-bubble">
+              <img class="chat-gen-img" src="${imgSrc}" alt="" />
+              <div class="chat-img-meta mono">
+                <span>${escapeHtml(meta)}</span>
+                ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'image.png'}">保存</a>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+    box.scrollTop = box.scrollHeight;
+    return;
+  }
+
   const activeLlm = snap ? getRunningModels('llm')[0] : null;
   if (!chatMessages.length) {
     box.innerHTML = `<div class="chat-empty">${
@@ -1146,6 +1262,45 @@ function setChatDrawer(open) {
 }
 
 async function sendQuickChat() {
+  if (chatMode === 'image') {
+    if (chatStreaming) return;
+    const inp = $('#chat-input');
+    const prompt = (inp.value || '').trim();
+    if (!prompt) return;
+    inp.value = '';
+    inp.style.height = '';
+    const entry = { prompt, size: chatImgSize, loading: true };
+    chatImageEntries.push(entry);
+    chatStreaming = true;
+    renderChatHeader();
+    renderChatMessages();
+    try {
+      const res = await api.generateImage({ prompt, size: chatImgSize });
+      const first = (res.data && res.data[0]) || {};
+      entry.loading = false;
+      entry.url = first.url || '';
+      entry.filename = first.filename || 'image.png';
+      entry.b64 = first.b64_json || '';
+      entry.elapsedSec = res.elapsedSec;
+      entry.modelName = res.modelName;
+      if (res.snapshot) {
+        snap = res.snapshot;
+        renderAll();
+      }
+      if (res.swapped && res.swapped.length) {
+        showToast(`智能模态已自动腾换显存（暂下线 ${res.swapped.join('、')}）`);
+      }
+    } catch (err) {
+      entry.loading = false;
+      entry.error = `生图失败：${err.message}`;
+    } finally {
+      chatStreaming = false;
+      renderChatHeader();
+      renderChatMessages();
+    }
+    return;
+  }
+
   if (chatStreaming) {
     if (chatAbort) chatAbort.abort();
     return;
@@ -1294,7 +1449,8 @@ async function handleModelAction(action, id) {
         showToast(`${m.name} 已启动${ctxTag}`);
       }
     } else {
-      snap = await api.stopModel();
+      const targetModel = snap.models.find((x) => x.id === id);
+      snap = await api.stopModel(targetModel?.category || 'all');
       showToast('已停止 · 显存已释放');
     }
   } catch (err) {
@@ -1645,8 +1801,25 @@ function bindEvents() {
     }
   };
 
+  const startSdInstall = async (backend) => {
+    try {
+      const res = await api.installSdRuntime(backend);
+      snap = res.snapshot;
+      renderAll();
+      showToast('已加入下载管理 · 正在安装图像内核 sd.cpp');
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
   $('#btn-install-runtime').addEventListener('click', () => {
-    startRuntimeInstall($('#select-runtime-backend').value);
+    const kind = $('#btn-install-runtime').dataset.rtKind;
+    const backend = $('#select-runtime-backend').value;
+    if (kind === 'sd') {
+      startSdInstall(backend);
+    } else {
+      startRuntimeInstall(backend);
+    }
   });
 
   $('#btn-env-install-runtime').addEventListener('click', () => {
@@ -1655,13 +1828,29 @@ function bindEvents() {
     const label = sel.options[sel.selectedIndex]?.text || backend;
     if (snap.runtime && snap.runtime.installed) {
       openConfirmModal({
-        title: '重新安装推理内核',
+        title: '重新安装语言推理内核',
         message: `将使用 ${label} 下载最新版 llama.cpp 并覆盖当前内核；若模型正在运行将先自动停止。确认继续？`,
         confirmLabel: '确认重装',
         onConfirm: () => startRuntimeInstall(backend)
       });
     } else {
       startRuntimeInstall(backend);
+    }
+  });
+
+  $('#btn-env-install-sd').addEventListener('click', () => {
+    const sel = $('#select-env-sd-backend');
+    const backend = sel.value;
+    const label = sel.options[sel.selectedIndex]?.text || backend;
+    if (snap.sdRuntime && snap.sdRuntime.installed) {
+      openConfirmModal({
+        title: '重新安装图像推理内核',
+        message: `将使用 ${label} 下载最新版 stable-diffusion.cpp 并覆盖当前内核；若图像模型正在运行将先自动停止。确认继续？`,
+        confirmLabel: '确认重装',
+        onConfirm: () => startSdInstall(backend)
+      });
+    } else {
+      startSdInstall(backend);
     }
   });
 
@@ -1732,14 +1921,32 @@ function bindEvents() {
     }
   });
 
-  // Quick-Chat Drawer events
+  // Quick-Chat & Image Drawer events
   $('#btn-chat-drawer').addEventListener('click', () => setChatDrawer(!chatDrawerOpen));
   $('#btn-chat-close').addEventListener('click', () => setChatDrawer(false));
   $('#chat-backdrop').addEventListener('click', () => setChatDrawer(false));
+  $$('#chat-mode-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (chatStreaming) return;
+      chatMode = btn.dataset.chatMode;
+      renderChatHeader();
+      renderChatMessages();
+    });
+  });
+  $$('#chat-size-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      chatImgSize = btn.dataset.imgSize;
+      renderChatHeader();
+    });
+  });
   $('#btn-chat-clear').addEventListener('click', () => {
-    if (chatStreaming && chatAbort) chatAbort.abort();
-    chatMessages = [];
-    chatLastTps = null;
+    if (chatMode === 'image') {
+      chatImageEntries = [];
+    } else {
+      if (chatStreaming && chatAbort) chatAbort.abort();
+      chatMessages = [];
+      chatLastTps = null;
+    }
     renderChatHeader();
     renderChatMessages();
   });
@@ -1766,6 +1973,8 @@ function bindEvents() {
       snap = res.snapshot;
       if (res.update?.hasUpdate) {
         showToast(`发现新版本 v${res.update.latestVersion}`);
+      } else if (res.update?.noRelease) {
+        showToast('仓库尚未发布 GitHub Release');
       } else if (res.update?.error) {
         showToast(`检查更新失败：${res.update.error}`);
       } else {
@@ -2030,6 +2239,8 @@ function startTelemetryLoop() {
       const hasActiveDl = Object.values(t.downloads || {}).some((d) => d.status === 'downloading');
       const hadRtInstall = snap.runtime && snap.runtime.status === 'installing';
       const hasRtInstall = t.runtime && t.runtime.status === 'installing';
+      const hadSdInstall = snap.sdRuntime && snap.sdRuntime.status === 'installing';
+      const hasSdInstall = t.sdRuntime && t.sdRuntime.status === 'installing';
 
       snap.vramUsedGb = t.vramUsedGb;
       snap.hardware.vramTotalGb = t.vramTotalGb;
@@ -2037,14 +2248,23 @@ function startTelemetryLoop() {
       snap.downloads = t.downloads;
       if (t.downloadQueue) snap.downloadQueue = t.downloadQueue;
       if (t.runtime) snap.runtime = t.runtime;
+      if (t.sdRuntime) snap.sdRuntime = t.sdRuntime;
       if (t.update) snap.update = t.update;
       renderTopbar();
-      if (hasRtInstall || hadRtInstall) renderRuntimeBanner();
+      if (hasRtInstall || hadRtInstall || hasSdInstall || hadSdInstall) renderRuntimeBanner();
 
-      if (prevRun !== nextRun || (hadActiveDl && !hasActiveDl) || (hadRtInstall && !hasRtInstall)) {
+      if (
+        prevRun !== nextRun ||
+        (hadActiveDl && !hasActiveDl) ||
+        (hadRtInstall && !hasRtInstall) ||
+        (hadSdInstall && !hasSdInstall)
+      ) {
         await refreshSnapshot();
         if (hadRtInstall && !hasRtInstall && snap.runtime?.status === 'done') {
           showToast('llama.cpp 推理内核安装完成');
+        }
+        if (hadSdInstall && !hasSdInstall && snap.sdRuntime?.status === 'done') {
+          showToast('stable-diffusion.cpp 图像内核安装完成');
         }
       } else if (hasActiveDl && !$('#add-modal').classList.contains('hidden')) {
         renderCatalog();

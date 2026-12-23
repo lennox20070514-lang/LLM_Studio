@@ -35,6 +35,27 @@ def is_newer(remote_tag: str, current: str = APP_VERSION) -> bool:
     return _parse_ver(remote_tag) > _parse_ver(current)
 
 
+def _get_with_proxy_fallback(url: str, timeout: float = 8.0) -> httpx.Response:
+    """Try system/env proxy first (including Windows registry proxy), then direct fallback."""
+    proxies = urllib.request.getproxies()
+    sys_proxy = proxies.get("https") or proxies.get("http")
+    attempts: list[dict[str, Any]] = []
+    if sys_proxy:
+        attempts.append({"proxy": sys_proxy, "trust_env": False})
+    attempts.append({"trust_env": True})
+    attempts.append({"trust_env": False})
+
+    last_exc: Exception | None = None
+    for kw in attempts:
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True, **kw) as client:
+                return client.get(url, headers={"User-Agent": USER_AGENT})
+        except Exception as exc:
+            last_exc = exc
+            continue
+    raise last_exc or RuntimeError("无法连接 GitHub")
+
+
 class AppUpdater:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -42,6 +63,7 @@ class AppUpdater:
             "currentVersion": APP_VERSION,
             "latestVersion": None,
             "hasUpdate": False,
+            "noRelease": False,
             "releaseUrl": f"https://github.com/{GITHUB_REPO}/releases",
             "downloadUrl": None,
             "sha256Url": None,
@@ -65,17 +87,17 @@ class AppUpdater:
     def check(self) -> dict[str, Any]:
         self._update(status="checking", error=None)
         try:
-            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-                r = client.get(
-                    f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                    headers={"User-Agent": USER_AGENT},
-                )
+            r = _get_with_proxy_fallback(
+                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", timeout=8.0
+            )
             if r.status_code == 404:
                 self._update(
                     status="idle",
                     latestVersion=APP_VERSION,
                     hasUpdate=False,
+                    noRelease=True,
                     checkedAt=int(time.time()),
+                    error=None,
                 )
                 return self.get_status()
             if r.status_code != 200:
@@ -92,11 +114,12 @@ class AppUpdater:
                 (a for a in assets if "sha256" in str(a.get("name", "")).lower()),
                 None,
             )
-            has_upd = bool(tag and is_newer(tag, APP_VERSION))
+            has_upd = bool(tag and is_newer(tag, APP_VERSION) and exe_asset)
             self._update(
                 status="ready" if has_upd else "idle",
                 latestVersion=tag or APP_VERSION,
                 hasUpdate=has_upd,
+                noRelease=False,
                 releaseUrl=rel.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases",
                 downloadUrl=exe_asset.get("browser_download_url") if exe_asset else None,
                 sha256Url=sha_asset.get("browser_download_url") if sha_asset else None,
@@ -144,6 +167,8 @@ class AppUpdater:
             prefixes = GITHUB_MIRRORS if prefer_domestic else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
             chosen = None
             for p in prefixes:
+                if self._cancel_evt.is_set():
+                    raise InterruptedError("cancelled")
                 try:
                     req = urllib.request.Request(
                         p + dl_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
@@ -165,7 +190,7 @@ class AppUpdater:
                 while True:
                     if self._cancel_evt.is_set():
                         raise InterruptedError("已取消更新下载")
-                    buf = resp.read(256 * 1024)
+                    buf = resp.read(64 * 1024)
                     if not buf:
                         break
                     f.write(buf)
@@ -177,8 +202,7 @@ class AppUpdater:
             # Optional SHA256 verification
             if sha_url:
                 try:
-                    with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-                        r = client.get(sha_url, headers={"User-Agent": USER_AGENT})
+                    r = _get_with_proxy_fallback(sha_url, timeout=10.0)
                     if r.status_code == 200:
                         m = re.search(r"\b([0-9a-fA-F]{64})\b", r.text)
                         if m:
@@ -207,8 +231,12 @@ class AppUpdater:
                 "\r\n".join(
                     [
                         "@echo off",
-                        "timeout /t 2 /nobreak >nul",
-                        f'move /y "{new_exe}" "{cur_exe}" >nul',
+                        "chcp 65001 >nul",
+                        "for /L %%i in (1,1,15) do (",
+                        f'  move /y "{new_exe}" "{cur_exe}" >nul 2>nul && goto :done',
+                        "  timeout /t 1 /nobreak >nul",
+                        ")",
+                        ":done",
                         f'start "" "{cur_exe}"',
                         'del "%~f0"',
                     ]

@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 
-from server.app import GATEWAY_PORT, app, db, register_window_activator, runtime
+from server.app import GATEWAY_PORT, app, db, register_window_activator, runtime, sd_runtime
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
 from server.version import APP_ID, APP_NAME
 
@@ -314,6 +314,7 @@ def main(argv: list[str] | None = None) -> None:
                 pass
         if owns_server:
             runtime.stop()
+            sd_runtime.stop()
             if uv_server is not None:
                 uv_server.should_exit = True
         os._exit(0)
@@ -400,10 +401,16 @@ def main(argv: list[str] | None = None) -> None:
         menu.Items.Add(item_quit)
 
         def on_menu_opening(_sender, _args) -> None:
+            active_names = []
             if runtime.is_alive() and runtime.active_model_name:
-                item_status.Text = f"运行中：{runtime.active_model_name}"
+                active_names.append(runtime.active_model_name)
+            if sd_runtime.is_alive() and sd_runtime.active_model_name:
+                active_names.append(sd_runtime.active_model_name)
+            if active_names:
+                joined = " + ".join(active_names)
+                item_status.Text = f"运行中：{joined}"
                 item_stop.Enabled = True
-                ni.Text = f"{APP_NAME} · {runtime.active_model_name}"[:63]
+                ni.Text = f"{APP_NAME} · {joined}"[:63]
             else:
                 item_status.Text = "状态：待机"
                 item_stop.Enabled = False
@@ -413,7 +420,10 @@ def main(argv: list[str] | None = None) -> None:
             show_from_tray()
 
         def on_stop(_sender, _args) -> None:
-            threading.Thread(target=runtime.stop, daemon=True).start()
+            def _stop_all() -> None:
+                runtime.stop()
+                sd_runtime.stop()
+            threading.Thread(target=_stop_all, daemon=True).start()
 
         def on_quit(_sender, _args) -> None:
             quit_app()
@@ -474,6 +484,7 @@ def main(argv: list[str] | None = None) -> None:
         dispose_tray()
         if owns_server:
             runtime.stop()
+            sd_runtime.stop()
             if uv_server is not None:
                 uv_server.should_exit = True
             os._exit(0)

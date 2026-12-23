@@ -448,6 +448,10 @@
                 <select class="select-input mono" id="select-env-backend"></select>
                 <span class="mono muted-text" id="env-runtime-state"></span>
               </div>
+              <div class="env-runtime-row">
+                <select class="select-input mono" id="select-env-sd-backend"></select>
+                <button class="btn-ghost btn-xs" id="btn-env-install-sd">安装图像内核</button>
+              </div>
             </div>
           </div>
 
@@ -455,7 +459,7 @@
           <div class="card about-card">
             <div class="about-left">
               <span class="about-brand">LLM Studio</span>
-              <span class="badge mono" id="about-version">v0.3.0</span>
+              <span class="badge mono" id="about-version">v0.4.0</span>
               <span class="about-update-note muted-text" id="about-update-note"></span>
             </div>
             <div class="about-actions">
@@ -504,9 +508,9 @@
     </div>
   </div>
 
-  <!-- Minimal Quick-Chat Test Drawer (ephemeral playground for verifying local model quality) -->
+  <!-- Minimal Quick-Chat & Image Playground Drawer -->
   <div class="chat-backdrop hidden" id="chat-backdrop"></div>
-  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="快速试聊">
+  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="快速试聊与生图">
     <div class="chat-head">
       <div class="chat-head-left">
         <span class="pulse-dot" id="chat-status-dot"></span>
@@ -514,6 +518,10 @@
         <span class="badge mono hidden" id="chat-tps-chip"></span>
       </div>
       <div class="chat-head-actions">
+        <div class="segmented chat-mode-seg" id="chat-mode-seg">
+          <button class="seg-btn active" data-chat-mode="text">对话</button>
+          <button class="seg-btn" data-chat-mode="image">生图</button>
+        </div>
         <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
         <button class="modal-close" id="btn-chat-close" aria-label="关闭">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -521,6 +529,14 @@
       </div>
     </div>
     <div class="chat-messages" id="chat-messages"></div>
+    <div class="chat-img-bar hidden" id="chat-img-bar">
+      <span class="muted-text">尺寸</span>
+      <div class="segmented chat-size-seg" id="chat-size-seg">
+        <button class="seg-btn" data-img-size="512x512">512</button>
+        <button class="seg-btn" data-img-size="768x768">768</button>
+        <button class="seg-btn active" data-img-size="1024x1024">1024</button>
+      </div>
+    </div>
     <div class="chat-composer">
       <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="输入测试消息"></textarea>
       <button class="btn-primary btn-xs chat-send-btn" id="btn-chat-send">发送</button>

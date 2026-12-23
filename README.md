@@ -24,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
 - **Base URL**：`http://127.0.0.1:8787` 或 `http://127.0.0.1:8787/v1`（自动兼容双 `/v1/v1/` 与多协议）
 - **Model**：统一填写 `local`
 - **API Key**：在界面 `API Keys` 页点击复制图标获取 `sk-local-...`
-- **原生支持协议**：OpenAI Chat (`/v1/chat/completions`) · Anthropic Messages (`/v1/messages` + `count_tokens`) · OpenAI Responses (`/v1/responses`)
+- **原生支持协议**：OpenAI Chat (`/v1/chat/completions`) · Anthropic Messages (`/v1/messages` + `count_tokens`) · OpenAI Responses (`/v1/responses`) · OpenAI Images (`/v1/images/generations`)
 
 ## 目录结构
 
