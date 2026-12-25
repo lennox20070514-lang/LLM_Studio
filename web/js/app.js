@@ -838,11 +838,8 @@ function renderStatsView() {
       const lvl = t === 0 ? '' : t < maxVal * 0.2 ? 'l1' : t < maxVal * 0.45 ? 'l2' : t < maxVal * 0.72 ? 'l3' : 'l4';
       const dot = document.createElement('div');
       dot.className = `matrix-dot ${lvl}`;
-      const hit = d.input + d.cache > 0 ? ((d.cache / (d.input + d.cache)) * 100).toFixed(0) : '0';
       dot.addEventListener('mouseenter', () => {
-        $('#matrix-readout').textContent = t
-          ? `${d.date} · 总 ${fmtNum(t)} · In ${fmtNum(d.input)} / Cache ${fmtNum(d.cache)} (${hit}%) / Out ${fmtNum(d.output)} · ${d.avgTps} tok/s`
-          : `${d.date} · 无调用`;
+        $('#matrix-readout').textContent = `${d.date} · ${fmtNum(t)} tokens`;
       });
       grid.appendChild(dot);
     });
@@ -868,7 +865,7 @@ function renderStatsView() {
         const dot = document.createElement('div');
         dot.className = `matrix-dot ${lit ? (statsMode === 'cumulative' ? 'l3' : 'l4') : ''}`;
         dot.addEventListener('mouseenter', () => {
-          $('#matrix-readout').textContent = `${w.start} ~ ${w.end} · ${statsMode === 'cumulative' ? '累计' : '周计'} ${fmtNum(w.val)} tok · ${w.reqs} 次`;
+          $('#matrix-readout').textContent = `${w.start} ~ ${w.end} · ${fmtNum(w.val)} tokens`;
         });
         grid.appendChild(dot);
       }
