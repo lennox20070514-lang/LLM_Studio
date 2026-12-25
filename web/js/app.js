@@ -29,18 +29,35 @@ let isPingingMirrors = false;
 let isCheckingUpdate = false;
 let dlPopoverOpen = false;
 let themeDrawerOpen = false;
-let chatDrawerOpen = false;
 let chatMode = 'text';
 let chatImgSize = '1024x1024';
 let chatVidFrames = 17;
-let chatAudSid = 0;
+let imageRefDataUrl = null;
+let imageRefName = '';
+let imageRefStrength = 0.72;
+let videoInitDataUrl = null;
+let videoInitName = '';
+let chatAttachments = [];
+let voiceSubMode = 'tts';
+let voiceGroup = 'zh_f';
+let chatAudSid = 3;
+let voiceSpeed = 1.0;
 let chatMessages = [];
 let chatImageEntries = [];
 let chatVideoEntries = [];
-let chatAudioEntries = [];
+let voiceTtsEntries = [];
+let voiceAsrEntries = [];
 let chatStreaming = false;
 let chatAbort = null;
 let chatLastTps = null;
+let isRecording = false;
+let recTimer = null;
+let recSeconds = 0;
+let recStream = null;
+let recAudioCtx = null;
+let recProcessor = null;
+let recSamples = [];
+let recSampleRate = 48000;
 let openQuantIdx = -1;
 let loadingQuantIdx = -1;
 let confirmCallback = null;
@@ -275,7 +292,14 @@ function switchView(view) {
   currentView = view;
   $$('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  if (view === 'stats' || view === 'keys') {
+  $('.main-content')?.classList.toggle('studio-full', view === 'chat');
+  if (view === 'chat') {
+    renderStudioView();
+    setTimeout(() => {
+      if (chatMode === 'audio' && voiceSubMode === 'tts') $('#voice-tts-input')?.focus();
+      else if (chatMode !== 'audio') $('#chat-input')?.focus();
+    }, 40);
+  } else if (view === 'stats' || view === 'keys') {
     refreshSnapshot();
   }
 }
@@ -1138,13 +1162,323 @@ function renderCatalog() {
   list.scrollTop = prevScroll;
 }
 
-/* ---------------- Minimalist Quick-Chat Test Drawer ---------------- */
+/* ---------------- Full-Page Studio Workspace (Chat / Image / Video / Voice) ---------------- */
 
 function escapeHtml(s) {
   return String(s || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function getEffectiveImageModel() {
+  if (!snap) return null;
+  return getRunningModels('image')[0] || snap.models.find((m) => m.category === 'image') || null;
+}
+
+function getEffectiveVideoModel() {
+  if (!snap) return null;
+  return getRunningModels('video')[0] || snap.models.find((m) => m.category === 'video') || null;
+}
+
+function getEffectiveTtsModel() {
+  if (!snap) return null;
+  const runTts = getRunningModels('audio').find((m) => m.subkind !== 'asr');
+  return runTts || snap.models.find((m) => m.category === 'audio' && m.subkind !== 'asr') || null;
+}
+
+function getEffectiveAsrModel() {
+  if (!snap) return null;
+  const runAsr = getRunningModels('audio').find((m) => m.subkind === 'asr');
+  return runAsr || snap.models.find((m) => m.category === 'audio' && m.subkind === 'asr') || null;
+}
+
+function getVoiceOptionsForModel(model, group) {
+  if (!model || model.voiceProfile === 'single' || (model.speakerCount || 1) <= 1) {
+    return { mode: 'single', options: [{ sid: 0, label: '默认音色' }] };
+  }
+  if (model.voiceProfile === 'kokoro_v1_1') {
+    if (group === 'en') {
+      return {
+        mode: 'kokoro',
+        options: [
+          { sid: 0, label: '美式女声 · Maple' },
+          { sid: 1, label: '美式女声 · Sol' },
+          { sid: 2, label: '英式女声 · Vale' }
+        ]
+      };
+    }
+    if (group === 'zh_m') {
+      const opts = [];
+      for (let i = 0; i < 45; i++) {
+        opts.push({ sid: 58 + i, label: `中文男声 #${String(i + 1).padStart(2, '0')}` });
+      }
+      return { mode: 'kokoro', options: opts };
+    }
+    const opts = [];
+    for (let i = 0; i < 55; i++) {
+      opts.push({ sid: 3 + i, label: `中文女声 #${String(i + 1).padStart(2, '0')}` });
+    }
+    return { mode: 'kokoro', options: opts };
+  }
+  const count = Math.max(1, Number(model.speakerCount || 1));
+  const opts = [];
+  for (let i = 0; i < count; i++) {
+    opts.push({ sid: i, label: `声线 #${i + 1}` });
+  }
+  return { mode: 'multi', options: opts };
+}
+
+function getCurrentVoiceLabel() {
+  const tts = getEffectiveTtsModel();
+  const info = getVoiceOptionsForModel(tts, voiceGroup);
+  const hit = info.options.find((o) => o.sid === chatAudSid);
+  return hit ? hit.label : `音色 #${chatAudSid}`;
+}
+
+function renderVoiceControls() {
+  const tts = getEffectiveTtsModel();
+  const asr = getEffectiveAsrModel();
+  const info = getVoiceOptionsForModel(tts, voiceGroup);
+
+  $$('#voice-submode-seg .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.voiceMode === voiceSubMode);
+  });
+  $('#voice-tts-pane')?.classList.toggle('hidden', voiceSubMode !== 'tts');
+  $('#voice-asr-pane')?.classList.toggle('hidden', voiceSubMode !== 'asr');
+
+  // Ensure selected sid belongs to current option pool
+  if (!info.options.some((o) => o.sid === chatAudSid)) {
+    chatAudSid = info.options[0]?.sid ?? 0;
+  }
+
+  const grpSeg = $('#voice-group-seg');
+  const sel = $('#select-voice-id');
+  const prevBtn = $('#btn-voice-prev');
+  const nextBtn = $('#btn-voice-next');
+  const randBtn = $('#btn-voice-random');
+  const singleBadge = $('#voice-single-badge');
+
+  if (grpSeg) {
+    grpSeg.classList.toggle('hidden', info.mode !== 'kokoro');
+    $$('#voice-group-seg .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.vgroup === voiceGroup);
+    });
+  }
+  if (sel) {
+    sel.classList.toggle('hidden', info.mode === 'single');
+    const key = `${tts?.id || 'none'}:${info.mode}:${voiceGroup}:${info.options.length}`;
+    if (sel.dataset.optsKey !== key) {
+      sel.dataset.optsKey = key;
+      sel.innerHTML = info.options
+        .map((o) => `<option value="${o.sid}">${escapeHtml(o.label)}</option>`)
+        .join('');
+    }
+    sel.value = String(chatAudSid);
+  }
+  prevBtn?.classList.toggle('hidden', info.mode === 'single');
+  nextBtn?.classList.toggle('hidden', info.mode === 'single');
+  randBtn?.classList.toggle('hidden', info.mode === 'single');
+  singleBadge?.classList.toggle('hidden', info.mode !== 'single');
+
+  const spdVal = $('#voice-speed-val');
+  if (spdVal) spdVal.textContent = `${voiceSpeed.toFixed(2).replace(/0$/, '')}x`;
+  const spdInp = $('#input-voice-speed');
+  if (spdInp && document.activeElement !== spdInp) spdInp.value = String(voiceSpeed);
+
+  const ttsText = $('#voice-tts-input')?.value || '';
+  const cnt = $('#voice-char-count');
+  if (cnt) cnt.textContent = `${ttsText.trim().length} 字`;
+
+  const genBtn = $('#btn-voice-generate');
+  if (genBtn) {
+    genBtn.textContent = chatStreaming ? '合成中…' : '生成语音';
+    genBtn.disabled = chatStreaming || !tts;
+  }
+
+  const recBtn = $('#btn-voice-record');
+  const upBtn = $('#btn-audio-upload');
+  const dropzone = $('#voice-dropzone');
+  const dropHint = $('#voice-drop-hint');
+  if (dropzone) dropzone.classList.toggle('recording', isRecording);
+  if (recBtn) {
+    recBtn.textContent = isRecording
+      ? `停止并识别 (${String(Math.floor(recSeconds / 60)).padStart(2, '0')}:${String(recSeconds % 60).padStart(2, '0')})`
+      : '开始录音';
+    recBtn.disabled = (!isRecording && chatStreaming) || !asr;
+  }
+  if (upBtn) upBtn.disabled = chatStreaming || isRecording || !asr;
+  if (dropHint) {
+    dropHint.textContent = isRecording
+      ? '正在录音… 点击「停止并识别」即刻转文字'
+      : asr
+      ? '拖拽音频文件至此（WAV / MP3 / M4A），或直接点击麦克风录音'
+      : '请先在「模型 → 语音」页下载语音识别（ASR）模型（如 SenseVoice / Paraformer）';
+  }
+}
+
+function renderVoiceResults() {
+  const ttsBox = $('#voice-tts-results');
+  if (ttsBox) {
+    const tts = getEffectiveTtsModel();
+    if (!voiceTtsEntries.length) {
+      ttsBox.innerHTML = `<div class="chat-empty">${
+        tts
+          ? '输入文字、选好音色与语速，点击「生成语音」即可试听并下载 WAV'
+          : '请先在「模型 → 语音」页下载语音合成（TTS）模型（如 Kokoro / MeloTTS）'
+      }</div>`;
+    } else {
+      ttsBox.innerHTML = voiceTtsEntries
+        .map((e) => {
+          if (e.loading) {
+            return `<div class="card voice-card-item"><div class="voice-card-text muted-text">正在合成：${escapeHtml(e.text.slice(0, 60))}…</div></div>`;
+          }
+          if (e.error) {
+            return `<div class="card voice-card-item"><div class="voice-card-text">${escapeHtml(e.error)}</div></div>`;
+          }
+          const meta = `${e.modelName || ''} · ${e.voiceLabel || ''} · ${e.speed}x · ${e.elapsedSec || 0}s`;
+          return `
+            <div class="card voice-card-item">
+              <div class="voice-card-top">
+                <div class="voice-card-text">${escapeHtml(e.text)}</div>
+              </div>
+              <audio class="voice-audio-player" controls ${e.autoplay ? 'autoplay' : ''} src="${e.url}"></audio>
+              <div class="chat-img-meta mono">
+                <span>${escapeHtml(meta)}</span>
+                ${e.url ? `<a class="link-btn accent-text" href="${e.url}" download="${e.filename || 'speech.wav'}">下载 WAV</a>` : ''}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  const asrBox = $('#voice-asr-results');
+  if (asrBox) {
+    if (!voiceAsrEntries.length) {
+      asrBox.innerHTML = '';
+    } else {
+      asrBox.innerHTML = voiceAsrEntries
+        .map((e, idx) => {
+          if (e.loading) {
+            return `<div class="card voice-card-item"><div class="voice-card-text muted-text">正在识别 ${escapeHtml(e.sourceName)}…</div></div>`;
+          }
+          if (e.error) {
+            return `<div class="card voice-card-item"><div class="voice-card-text">${escapeHtml(e.error)}</div></div>`;
+          }
+          const meta = `${e.sourceName} · ${e.modelName || ''} · ${e.elapsedSec || 0}s`;
+          return `
+            <div class="card voice-card-item">
+              <div class="voice-card-text">${escapeHtml(e.text || '（未识别到文字）')}</div>
+              <div class="chat-img-meta mono">
+                <span>${escapeHtml(meta)}</span>
+                <button class="text-action-btn" data-copy-asr="${idx}">复制文本</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+}
+
+function renderComposerAttachments() {
+  const bar = $('#composer-attachments');
+  const strengthWrap = $('#composer-strength-wrap');
+  const attachBtnLabel = $('#composer-attach-label');
+  const fileInp = $('#input-composer-file');
+  if (!bar) return;
+
+  if (chatMode === 'text') {
+    if (attachBtnLabel) attachBtnLabel.textContent = '附件';
+    if (fileInp) {
+      fileInp.accept = '.txt,.md,.py,.js,.ts,.tsx,.jsx,.json,.csv,.yaml,.yml,.toml,.html,.css,.sql,.xml,.sh,.ps1,.log,.c,.cpp,.h,.go,.rs,.java,image/*';
+      fileInp.multiple = true;
+    }
+    strengthWrap?.classList.add('hidden');
+    if (!chatAttachments.length) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.innerHTML = chatAttachments
+      .map(
+        (f, i) => `
+          <span class="attach-chip" title="${escapeHtml(f.name)}">
+            <span class="attach-chip-name">${escapeHtml(f.name)}</span>
+            <span class="muted-text mono">${fmtBytes(f.size)}</span>
+            <button class="attach-remove-btn" data-remove-att="${i}" aria-label="移除">×</button>
+          </span>
+        `
+      )
+      .join('');
+    return;
+  }
+
+  if (chatMode === 'image') {
+    const imgModel = getEffectiveImageModel();
+    const isRefMode = imgModel?.refMode === 'ref';
+    if (attachBtnLabel) attachBtnLabel.textContent = '参考图';
+    if (fileInp) {
+      fileInp.accept = 'image/*';
+      fileInp.multiple = false;
+    }
+    if (!imageRefDataUrl) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      strengthWrap?.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    strengthWrap?.classList.toggle('hidden', isRefMode);
+    $('#img-strength-val').textContent = imageRefStrength.toFixed(2);
+    bar.innerHTML = `
+      <div class="attach-thumb-chip">
+        <img src="${imageRefDataUrl}" alt="" />
+        <span class="attach-chip-name">${escapeHtml(imageRefName || '参考图')}</span>
+        <span class="badge">${isRefMode ? '参考图模式' : '图生图'}</span>
+        <button class="attach-remove-btn" data-clear-img-ref="1" aria-label="移除参考图">×</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (chatMode === 'video') {
+    const vidModel = getEffectiveVideoModel();
+    if (attachBtnLabel) attachBtnLabel.textContent = '首帧图';
+    if (fileInp) {
+      fileInp.accept = 'image/*';
+      fileInp.multiple = false;
+    }
+    strengthWrap?.classList.add('hidden');
+    if (!videoInitDataUrl) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    const tag = vidModel && !vidModel.supportsI2V ? '当前模型偏文生视频' : '首帧图生视频';
+    bar.innerHTML = `
+      <div class="attach-thumb-chip">
+        <img src="${videoInitDataUrl}" alt="" />
+        <span class="attach-chip-name">${escapeHtml(videoInitName || '首帧图')}</span>
+        <span class="badge">${tag}</span>
+        <button class="attach-remove-btn" data-clear-vid-ref="1" aria-label="移除首帧图">×</button>
+      </div>
+    `;
+    return;
+  }
+
+  bar.classList.add('hidden');
+  strengthWrap?.classList.add('hidden');
 }
 
 function renderChatHeader() {
@@ -1155,14 +1489,10 @@ function renderChatHeader() {
   const installedImgs = snap ? snap.models.filter((m) => m.category === 'image') : [];
   const installedVids = snap ? snap.models.filter((m) => m.category === 'video') : [];
   const installedAuds = snap ? snap.models.filter((m) => m.category === 'audio') : [];
-  const installedTts = installedAuds.filter((m) => m.subkind !== 'asr');
-  const installedAsr = installedAuds.filter((m) => m.subkind === 'asr');
 
   const dot = $('#chat-status-dot');
   const nameEl = $('#chat-model-name');
   const tpsEl = $('#chat-tps-chip');
-  const btn = $('#btn-chat-drawer');
-  if (btn) btn.classList.toggle('open', chatDrawerOpen);
 
   $$('#chat-mode-seg .seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.chatMode === chatMode);
@@ -1173,70 +1503,71 @@ function renderChatHeader() {
   $$('#chat-vid-seg .seg-btn').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.vidFrames) === chatVidFrames);
   });
-  $('#chat-img-bar')?.classList.toggle('hidden', chatMode !== 'image');
-  $('#chat-vid-bar')?.classList.toggle('hidden', chatMode !== 'video');
-  $('#chat-aud-bar')?.classList.toggle('hidden', chatMode !== 'audio');
+
+  $('#studio-thread-pane')?.classList.toggle('hidden', chatMode === 'audio');
+  $('#studio-audio-pane')?.classList.toggle('hidden', chatMode !== 'audio');
+  $('#chat-size-seg')?.classList.toggle('hidden', chatMode !== 'image');
+  $('#chat-vid-seg')?.classList.toggle('hidden', chatMode !== 'video');
 
   const inp = $('#chat-input');
   if (inp) {
     inp.placeholder =
       chatMode === 'image'
-        ? '输入画面描述（支持中英文）'
+        ? '输入画面描述…（可点击「参考图」、拖拽或 Ctrl+V 粘贴参考图）'
         : chatMode === 'video'
-        ? '输入视频画面与动作描述'
-        : chatMode === 'audio'
-        ? '输入文本合成语音，或点上方上传音频识别'
-        : '输入测试消息';
+        ? '输入视频画面与动作描述…（Wan 2.2 TI2V 支持附加首帧参考图）'
+        : '输入消息…（支持点击「附件」或拖拽代码/文档进行轻量问答）';
   }
 
-  if (!dot || !nameEl) return;
-
-  dot.className = 'pulse-dot';
-  if (chatMode === 'image') {
-    if (activeImg) {
-      dot.classList.add('running');
-      nameEl.textContent = activeImg.name;
-    } else if (installedImgs.length) {
-      nameEl.textContent = `${installedImgs[0].name}（按需加载）`;
-    } else {
-      nameEl.textContent = '未下载图像模型';
-    }
-    if (tpsEl) tpsEl.classList.add('hidden');
-  } else if (chatMode === 'video') {
-    if (activeVid) {
-      dot.classList.add('running');
-      nameEl.textContent = activeVid.name;
-    } else if (installedVids.length) {
-      nameEl.textContent = `${installedVids[0].name}（按需加载）`;
-    } else {
-      nameEl.textContent = '未下载视频模型';
-    }
-    if (tpsEl) tpsEl.classList.add('hidden');
-  } else if (chatMode === 'audio') {
-    if (activeAuds.length) {
-      dot.classList.add('running');
-      nameEl.textContent = activeAuds.map((a) => a.name).join(' + ');
-    } else if (installedAuds.length) {
-      nameEl.textContent = `${installedAuds[0].name}（按需调用）`;
-    } else {
-      nameEl.textContent = '未下载语音模型';
-    }
-    if (tpsEl) tpsEl.classList.add('hidden');
-    const upBtn = $('#btn-audio-upload');
-    if (upBtn) upBtn.disabled = chatStreaming || !installedAsr.length;
-  } else {
-    if (activeLlm) {
-      dot.classList.add('running');
-      nameEl.textContent = activeLlm.name;
-    } else {
-      nameEl.textContent = '未运行语言模型';
-    }
-    if (tpsEl) {
-      if (chatLastTps && chatLastTps > 0) {
-        tpsEl.textContent = `${chatLastTps.toFixed(1)} tok/s`;
-        tpsEl.classList.remove('hidden');
+  if (dot && nameEl) {
+    dot.className = 'pulse-dot';
+    if (chatMode === 'image') {
+      if (activeImg) {
+        dot.classList.add('running');
+        nameEl.textContent = activeImg.name;
+      } else if (installedImgs.length) {
+        nameEl.textContent = `${installedImgs[0].name}（按需加载）`;
       } else {
-        tpsEl.classList.add('hidden');
+        nameEl.textContent = '未下载图像模型';
+      }
+      tpsEl?.classList.add('hidden');
+    } else if (chatMode === 'video') {
+      if (activeVid) {
+        dot.classList.add('running');
+        nameEl.textContent = activeVid.name;
+      } else if (installedVids.length) {
+        nameEl.textContent = `${installedVids[0].name}（按需加载）`;
+      } else {
+        nameEl.textContent = '未下载视频模型';
+      }
+      tpsEl?.classList.add('hidden');
+    } else if (chatMode === 'audio') {
+      const targetAud = voiceSubMode === 'asr' ? getEffectiveAsrModel() : getEffectiveTtsModel();
+      if (activeAuds.length) {
+        dot.classList.add('running');
+        nameEl.textContent = activeAuds.map((a) => a.name).join(' + ');
+      } else if (targetAud) {
+        nameEl.textContent = `${targetAud.name}（按需调用）`;
+      } else if (installedAuds.length) {
+        nameEl.textContent = `${installedAuds[0].name}（按需调用）`;
+      } else {
+        nameEl.textContent = '未下载语音模型';
+      }
+      tpsEl?.classList.add('hidden');
+    } else {
+      if (activeLlm) {
+        dot.classList.add('running');
+        nameEl.textContent = activeLlm.name;
+      } else {
+        nameEl.textContent = '未运行语言模型';
+      }
+      if (tpsEl) {
+        if (chatLastTps && chatLastTps > 0) {
+          tpsEl.textContent = `${chatLastTps.toFixed(1)} tok/s`;
+          tpsEl.classList.remove('hidden');
+        } else {
+          tpsEl.classList.add('hidden');
+        }
       }
     }
   }
@@ -1249,17 +1580,25 @@ function renderChatHeader() {
     } else if (chatMode === 'video') {
       sendBtn.textContent = chatStreaming ? '生成中…' : '生成';
       sendBtn.disabled = chatStreaming || !installedVids.length;
-    } else if (chatMode === 'audio') {
-      sendBtn.textContent = chatStreaming ? '处理中…' : '合成';
-      sendBtn.disabled = chatStreaming || !installedTts.length;
     } else {
       sendBtn.textContent = chatStreaming ? '停止' : '发送';
       sendBtn.disabled = !chatStreaming && !activeLlm;
     }
   }
+
+  renderComposerAttachments();
+  if (chatMode === 'audio') {
+    renderVoiceControls();
+  }
 }
 
 function renderChatMessages() {
+  if (chatMode === 'audio') {
+    renderVoiceControls();
+    renderVoiceResults();
+    return;
+  }
+
   const box = $('#chat-messages');
   if (!box) return;
 
@@ -1268,14 +1607,17 @@ function renderChatMessages() {
     if (!chatImageEntries.length) {
       box.innerHTML = `<div class="chat-empty">${
         installedImgs.length
-          ? '输入提示词直接测试生图，显存不足时智能模态会自动调度'
-          : '请先在「模型 → 图像」页点击 + 下载图像模型'
+          ? '输入提示词直接生图；也可拖入、粘贴或点击「参考图」进行图生图 / 角色编辑（FLUX.1 Kontext 与 FLUX.2 Klein 原生支持参考图编辑）'
+          : '请先在「模型 → 图像」页点击 + 下载一键生图模型包'
       }</div>`;
       return;
     }
     box.innerHTML = chatImageEntries
-      .map((entry) => {
-        const userHtml = `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(entry.prompt)}</div></div>`;
+      .map((entry, idx) => {
+        const refThumb = entry.refPreview
+          ? `<img class="msg-ref-thumb" src="${entry.refPreview}" alt="参考图" />`
+          : '';
+        const userHtml = `<div class="chat-msg user">${refThumb}<div class="chat-bubble">${escapeHtml(entry.prompt)}</div></div>`;
         if (entry.loading) {
           return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble muted-text">正在生成图像…</div></div>`;
         }
@@ -1291,7 +1633,10 @@ function renderChatMessages() {
               <img class="chat-gen-img" src="${imgSrc}" alt="" />
               <div class="chat-img-meta mono">
                 <span>${escapeHtml(meta)}</span>
-                ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'image.png'}">保存</a>` : ''}
+                <div class="chat-img-meta-actions">
+                  <button class="text-action-btn" data-use-as-ref="${idx}">设为参考图</button>
+                  ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'image.png'}">保存</a>` : ''}
+                </div>
               </div>
             </div>
           </div>
@@ -1307,14 +1652,17 @@ function renderChatMessages() {
     if (!chatVideoEntries.length) {
       box.innerHTML = `<div class="chat-empty">${
         installedVids.length
-          ? '输入视频提示词生成短视频，显存不足时智能模态会自动腾换显存'
+          ? '输入画面描述生成短视频；使用 Wan 2.2 TI2V 5B 时还可附加首帧参考图实现图生视频'
           : '请先在「模型 → 视频」页点击 + 下载一键视频包'
       }</div>`;
       return;
     }
     box.innerHTML = chatVideoEntries
       .map((entry) => {
-        const userHtml = `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(entry.prompt)}</div></div>`;
+        const refThumb = entry.refPreview
+          ? `<img class="msg-ref-thumb" src="${entry.refPreview}" alt="首帧图" />`
+          : '';
+        const userHtml = `<div class="chat-msg user">${refThumb}<div class="chat-bubble">${escapeHtml(entry.prompt)}</div></div>`;
         if (entry.loading) {
           return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble muted-text">正在渲染视频（约需数十秒）…</div></div>`;
         }
@@ -1344,60 +1692,12 @@ function renderChatMessages() {
     return;
   }
 
-  if (chatMode === 'audio') {
-    const installedAuds = snap ? snap.models.filter((m) => m.category === 'audio') : [];
-    if (!chatAudioEntries.length) {
-      box.innerHTML = `<div class="chat-empty">${
-        installedAuds.length
-          ? '输入文字即可合成语音，或点击「上传音频转文字」进行识别'
-          : '请先在「模型 → 语音」页安装内核并下载语音模型'
-      }</div>`;
-      return;
-    }
-    box.innerHTML = chatAudioEntries
-      .map((entry) => {
-        const userHtml = `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(entry.label)}</div></div>`;
-        if (entry.loading) {
-          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble muted-text">${entry.kind === 'asr' ? '正在识别音频…' : '正在合成语音…'}</div></div>`;
-        }
-        if (entry.error) {
-          return `${userHtml}<div class="chat-msg assistant"><div class="chat-bubble">${escapeHtml(entry.error)}</div></div>`;
-        }
-        if (entry.kind === 'asr') {
-          const meta = `${entry.modelName || ''} · ${entry.elapsedSec || 0}s`;
-          return `
-            ${userHtml}
-            <div class="chat-msg assistant">
-              <div class="chat-bubble">
-                <div>${escapeHtml(entry.text || '（未识别到文字）')}</div>
-                <div class="chat-img-meta mono"><span>${escapeHtml(meta)}</span></div>
-              </div>
-            </div>
-          `;
-        }
-        const meta = `${entry.modelName || ''} · ${entry.elapsedSec || 0}s`;
-        return `
-          ${userHtml}
-          <div class="chat-msg assistant">
-            <div class="chat-bubble">
-              <audio class="chat-gen-audio" controls autoplay src="${entry.url}"></audio>
-              <div class="chat-img-meta mono">
-                <span>${escapeHtml(meta)}</span>
-                ${entry.url ? `<a class="link-btn accent-text" href="${entry.url}" download="${entry.filename || 'speech.wav'}">保存</a>` : ''}
-              </div>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-    box.scrollTop = box.scrollHeight;
-    return;
-  }
-
   const activeLlm = snap ? getRunningModels('llm')[0] : null;
   if (!chatMessages.length) {
     box.innerHTML = `<div class="chat-empty">${
-      activeLlm ? '输入消息，快速测试当前模型响应' : '请先在「模型」页启用一个语言模型'
+      activeLlm
+        ? '直接输入对话，或拖入 / 添加本地代码、Markdown、JSON 等文档作为上下文'
+        : '请先在「模型」页启用一个语言模型'
     }</div>`;
     return;
   }
@@ -1405,7 +1705,13 @@ function renderChatMessages() {
   box.innerHTML = chatMessages
     .map((m) => {
       if (m.role === 'user') {
-        return `<div class="chat-msg user"><div class="chat-bubble">${escapeHtml(m.content)}</div></div>`;
+        const attHtml =
+          m.attachments && m.attachments.length
+            ? `<div class="msg-attach-row">${m.attachments
+                .map((a) => `<span class="msg-attach-chip mono">${escapeHtml(a.name)}</span>`)
+                .join('')}</div>`
+            : '';
+        return `<div class="chat-msg user">${attHtml}<div class="chat-bubble">${escapeHtml(m.displayContent ?? m.content)}</div></div>`;
       }
       const thinkHtml = m.reasoning
         ? `<details class="chat-think"${m.streaming && !m.content ? ' open' : ''}><summary>思考过程</summary><div class="chat-think-body">${escapeHtml(m.reasoning)}</div></details>`
@@ -1417,14 +1723,270 @@ function renderChatMessages() {
   box.scrollTop = box.scrollHeight;
 }
 
-function setChatDrawer(open) {
-  chatDrawerOpen = open;
-  $('#chat-backdrop').classList.toggle('hidden', !open);
-  $('#chat-drawer').classList.toggle('hidden', !open);
+function renderStudioView() {
   renderChatHeader();
-  if (open) {
-    renderChatMessages();
-    setTimeout(() => $('#chat-input')?.focus(), 50);
+  renderChatMessages();
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function readFileAsText(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsText(file);
+  });
+}
+
+async function handleComposerFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+
+  if (chatMode === 'image') {
+    const imgFile = files.find((f) => f.type.startsWith('image/'));
+    if (!imgFile) {
+      showToast('请选择图片文件作为参考图');
+      return;
+    }
+    try {
+      imageRefDataUrl = await readFileAsDataUrl(imgFile);
+      imageRefName = imgFile.name || '参考图.png';
+      renderComposerAttachments();
+      showToast(`已载入参考图 · ${imageRefName}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+
+  if (chatMode === 'video') {
+    const imgFile = files.find((f) => f.type.startsWith('image/'));
+    if (!imgFile) {
+      showToast('请选择图片文件作为视频首帧');
+      return;
+    }
+    try {
+      videoInitDataUrl = await readFileAsDataUrl(imgFile);
+      videoInitName = imgFile.name || '首帧图.png';
+      renderComposerAttachments();
+      showToast(`已载入首帧图 · ${videoInitName}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+
+  // Text chat mode: attach text/code files; if user drops an image, offer smooth guidance
+  for (const f of files) {
+    if (f.type.startsWith('image/')) {
+      try {
+        imageRefDataUrl = await readFileAsDataUrl(f);
+        imageRefName = f.name || '参考图.png';
+        chatMode = 'image';
+        renderStudioView();
+        showToast('纯文本模型暂不直接读图，已自动切到「生图」并设为参考图');
+      } catch {
+        showToast('纯文本语言模型暂不支持直接读图（生图/视频页支持参考图）');
+      }
+      return;
+    }
+    if (chatAttachments.length >= 5) {
+      showToast('单条消息最多附加 5 个文件');
+      break;
+    }
+    if (f.size > 300 * 1024) {
+      showToast(`${f.name} 超过 300 KB，已跳过`);
+      continue;
+    }
+    try {
+      const content = await readFileAsText(f);
+      chatAttachments.push({ name: f.name, size: f.size, content });
+    } catch {
+      showToast(`无法读取文本文件 ${f.name}`);
+    }
+  }
+  renderComposerAttachments();
+}
+
+async function runVoiceTts() {
+  if (chatStreaming) return;
+  const inp = $('#voice-tts-input');
+  const text = (inp?.value || '').trim();
+  if (!text) {
+    showToast('请输入需要合成的文本');
+    return;
+  }
+  const voiceLabel = getCurrentVoiceLabel();
+  // Disable autoplay on older entries so only the newly created one plays
+  voiceTtsEntries.forEach((e) => {
+    e.autoplay = false;
+  });
+  const entry = {
+    text,
+    voiceLabel,
+    speed: voiceSpeed,
+    loading: true,
+    autoplay: true
+  };
+  voiceTtsEntries.unshift(entry);
+  chatStreaming = true;
+  renderChatHeader();
+  renderVoiceResults();
+  try {
+    const res = await api.synthesizeSpeech({ text, sid: chatAudSid, speed: voiceSpeed });
+    entry.loading = false;
+    entry.url = res.url || '';
+    entry.filename = res.filename || 'speech.wav';
+    entry.elapsedSec = res.elapsedSec;
+    entry.modelName = res.modelName;
+    if (res.snapshot) {
+      snap = res.snapshot;
+      renderAll();
+    }
+  } catch (err) {
+    entry.loading = false;
+    entry.error = `语音合成失败：${err.message}`;
+  } finally {
+    chatStreaming = false;
+    renderChatHeader();
+    renderVoiceResults();
+  }
+}
+
+async function runVoiceAsrFile(file, labelOverride = null) {
+  if (!file || chatStreaming) return;
+  const entry = {
+    sourceName: labelOverride || file.name || '录音.wav',
+    loading: true
+  };
+  voiceAsrEntries.unshift(entry);
+  chatStreaming = true;
+  renderChatHeader();
+  renderVoiceResults();
+  try {
+    const res = await api.transcribeAudio(file);
+    entry.loading = false;
+    entry.text = res.text || '';
+    entry.elapsedSec = res.elapsedSec;
+    entry.modelName = res.modelName;
+    if (res.snapshot) {
+      snap = res.snapshot;
+      renderAll();
+    }
+  } catch (err) {
+    entry.loading = false;
+    entry.error = `语音识别失败：${err.message}`;
+  } finally {
+    chatStreaming = false;
+    renderChatHeader();
+    renderVoiceResults();
+  }
+}
+
+function encodeMonoWav16k(chunks, inputSampleRate) {
+  let totalLen = 0;
+  chunks.forEach((c) => {
+    totalLen += c.length;
+  });
+  const merged = new Float32Array(totalLen);
+  let off = 0;
+  chunks.forEach((c) => {
+    merged.set(c, off);
+    off += c.length;
+  });
+  const targetRate = 16000;
+  const ratio = inputSampleRate / targetRate;
+  const outLen = Math.max(1, Math.round(merged.length / ratio));
+  const pcm = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const srcIdx = Math.min(merged.length - 1, Math.round(i * ratio));
+    const s = Math.max(-1, Math.min(1, merged[srcIdx]));
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const view = new DataView(buf);
+  const writeStr = (pos, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcm.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) {
+    view.setInt16(44 + i * 2, pcm[i], true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+async function toggleMicRecording() {
+  if (isRecording) {
+    isRecording = false;
+    clearInterval(recTimer);
+    recTimer = null;
+    try {
+      recProcessor?.disconnect();
+      recStream?.getTracks().forEach((t) => t.stop());
+      await recAudioCtx?.close();
+    } catch {
+      // ignore cleanup errors
+    }
+    const samples = recSamples;
+    const sr = recSampleRate;
+    recSamples = [];
+    recStream = null;
+    recAudioCtx = null;
+    recProcessor = null;
+    renderVoiceControls();
+    if (!samples.length) {
+      showToast('未录到有效声音');
+      return;
+    }
+    const wavBlob = encodeMonoWav16k(samples, sr);
+    const wavFile = new File([wavBlob], 'mic_recording.wav', { type: 'audio/wav' });
+    await runVoiceAsrFile(wavFile, `麦克风录音 (${recSeconds}s)`);
+    return;
+  }
+
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    recAudioCtx = new AudioCtx();
+    recSampleRate = recAudioCtx.sampleRate || 48000;
+    const source = recAudioCtx.createMediaStreamSource(recStream);
+    recProcessor = recAudioCtx.createScriptProcessor(4096, 1, 1);
+    recSamples = [];
+    recProcessor.onaudioprocess = (ev) => {
+      if (!isRecording) return;
+      recSamples.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+    };
+    source.connect(recProcessor);
+    recProcessor.connect(recAudioCtx.destination);
+    isRecording = true;
+    recSeconds = 0;
+    renderVoiceControls();
+    recTimer = setInterval(() => {
+      recSeconds++;
+      renderVoiceControls();
+    }, 1000);
+  } catch (err) {
+    showToast(`无法打开麦克风：${err.message}`);
   }
 }
 
@@ -1436,13 +1998,22 @@ async function sendQuickChat() {
     if (!prompt) return;
     inp.value = '';
     inp.style.height = '';
-    const entry = { prompt, size: chatImgSize, loading: true };
+    const refData = imageRefDataUrl;
+    const imgModel = getEffectiveImageModel();
+    const isRefMode = imgModel?.refMode === 'ref';
+    const entry = { prompt, size: chatImgSize, refPreview: refData, loading: true };
     chatImageEntries.push(entry);
     chatStreaming = true;
     renderChatHeader();
     renderChatMessages();
     try {
-      const res = await api.generateImage({ prompt, size: chatImgSize });
+      const res = await api.generateImage({
+        prompt,
+        size: chatImgSize,
+        init_image: !isRefMode && refData ? refData : null,
+        ref_images: isRefMode && refData ? [refData] : null,
+        strength: !isRefMode && refData ? imageRefStrength : null
+      });
       const first = (res.data && res.data[0]) || {};
       entry.loading = false;
       entry.url = first.url || '';
@@ -1475,13 +2046,18 @@ async function sendQuickChat() {
     if (!prompt) return;
     inp.value = '';
     inp.style.height = '';
-    const entry = { prompt, frames: chatVidFrames, loading: true };
+    const initImg = videoInitDataUrl;
+    const entry = { prompt, frames: chatVidFrames, refPreview: initImg, loading: true };
     chatVideoEntries.push(entry);
     chatStreaming = true;
     renderChatHeader();
     renderChatMessages();
     try {
-      const res = await api.generateVideo({ prompt, video_frames: chatVidFrames });
+      const res = await api.generateVideo({
+        prompt,
+        video_frames: chatVidFrames,
+        init_image: initImg || null
+      });
       const first = (res.data && res.data[0]) || {};
       entry.loading = false;
       entry.url = first.url || '';
@@ -1507,56 +2083,38 @@ async function sendQuickChat() {
     return;
   }
 
-  if (chatMode === 'audio') {
-    if (chatStreaming) return;
-    const inp = $('#chat-input');
-    const text = (inp.value || '').trim();
-    if (!text) return;
-    inp.value = '';
-    inp.style.height = '';
-    const entry = { kind: 'tts', label: text, loading: true };
-    chatAudioEntries.push(entry);
-    chatStreaming = true;
-    renderChatHeader();
-    renderChatMessages();
-    try {
-      const res = await api.synthesizeSpeech({ text, sid: chatAudSid });
-      entry.loading = false;
-      entry.url = res.url || '';
-      entry.filename = res.filename || 'speech.wav';
-      entry.elapsedSec = res.elapsedSec;
-      entry.modelName = res.modelName;
-      if (res.snapshot) {
-        snap = res.snapshot;
-        renderAll();
-      }
-    } catch (err) {
-      entry.loading = false;
-      entry.error = `语音合成失败：${err.message}`;
-    } finally {
-      chatStreaming = false;
-      renderChatHeader();
-      renderChatMessages();
-    }
-    return;
-  }
-
   if (chatStreaming) {
     if (chatAbort) chatAbort.abort();
     return;
   }
   const activeLlm = getRunningModels('llm')[0];
   if (!activeLlm) {
-    showToast('请先启用一个语言模型');
+    showToast('请先在「模型」页启用一个语言模型');
     return;
   }
   const inp = $('#chat-input');
   const text = (inp.value || '').trim();
-  if (!text) return;
+  if (!text && !chatAttachments.length) return;
 
   inp.value = '';
   inp.style.height = '';
-  chatMessages.push({ role: 'user', content: text });
+  const attached = chatAttachments.slice();
+  chatAttachments = [];
+
+  let wireContent = text;
+  if (attached.length) {
+    const fileBlocks = attached
+      .map((a) => `<file name="${a.name}">\n${a.content}\n</file>`)
+      .join('\n\n');
+    wireContent = text ? `${fileBlocks}\n\n${text}` : `${fileBlocks}\n\n请阅读并分析以上文件。`;
+  }
+
+  chatMessages.push({
+    role: 'user',
+    content: wireContent,
+    displayContent: text || `已附加 ${attached.length} 个文件`,
+    attachments: attached.map((a) => ({ name: a.name, size: a.size }))
+  });
   const assistantMsg = { role: 'assistant', content: '', reasoning: '', streaming: true };
   chatMessages.push(assistantMsg);
   chatStreaming = true;
@@ -1634,6 +2192,7 @@ async function sendQuickChat() {
 function renderAll() {
   renderTopbar();
   renderModelsView();
+  renderStudioView();
   renderKeysView();
   renderStatsView();
   renderSettingsView();
@@ -2189,16 +2748,12 @@ function bindEvents() {
     }
   });
 
-  // Quick-Chat & Image Drawer events
-  $('#btn-chat-drawer').addEventListener('click', () => setChatDrawer(!chatDrawerOpen));
-  $('#btn-chat-close').addEventListener('click', () => setChatDrawer(false));
-  $('#chat-backdrop').addEventListener('click', () => setChatDrawer(false));
+  // Full-Page Studio View events (Chat / Image / Video / Voice)
   $$('#chat-mode-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (chatStreaming) return;
+      if (chatStreaming || isRecording) return;
       chatMode = btn.dataset.chatMode;
-      renderChatHeader();
-      renderChatMessages();
+      renderStudioView();
     });
   });
   $$('#chat-size-seg .seg-btn').forEach((btn) => {
@@ -2213,56 +2768,187 @@ function bindEvents() {
       renderChatHeader();
     });
   });
-  $('#input-aud-sid')?.addEventListener('input', (e) => {
-    const v = parseInt(e.target.value, 10);
-    chatAudSid = Number.isNaN(v) ? 0 : Math.max(0, Math.min(200, v));
+  $('#input-img-strength')?.addEventListener('input', (e) => {
+    imageRefStrength = Number(e.target.value) || 0.72;
+    const lbl = $('#img-strength-val');
+    if (lbl) lbl.textContent = imageRefStrength.toFixed(2);
   });
-  $('#btn-audio-upload')?.addEventListener('click', () => {
-    if (chatStreaming) return;
-    $('#input-audio-file')?.click();
+
+  // Composer attachment picker, drag-and-drop & Ctrl+V paste
+  $('#btn-composer-attach')?.addEventListener('click', () => {
+    $('#input-composer-file')?.click();
   });
-  $('#input-audio-file')?.addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
+  $('#input-composer-file')?.addEventListener('change', (e) => {
+    handleComposerFiles(e.target.files);
     e.target.value = '';
-    if (!file || chatStreaming) return;
-    const entry = { kind: 'asr', label: `音频识别 · ${file.name}`, loading: true };
-    chatAudioEntries.push(entry);
-    chatStreaming = true;
-    renderChatHeader();
-    renderChatMessages();
-    try {
-      const res = await api.transcribeAudio(file);
-      entry.loading = false;
-      entry.text = res.text || '';
-      entry.elapsedSec = res.elapsedSec;
-      entry.modelName = res.modelName;
-      if (res.snapshot) {
-        snap = res.snapshot;
-        renderAll();
-      }
-    } catch (err) {
-      entry.loading = false;
-      entry.error = `音频识别失败：${err.message}`;
-    } finally {
-      chatStreaming = false;
-      renderChatHeader();
-      renderChatMessages();
+  });
+  $('#composer-attachments')?.addEventListener('click', (e) => {
+    const remAtt = e.target.closest('[data-remove-att]');
+    if (remAtt) {
+      chatAttachments.splice(Number(remAtt.dataset.removeAtt), 1);
+      renderComposerAttachments();
+      return;
+    }
+    if (e.target.closest('[data-clear-img-ref]')) {
+      imageRefDataUrl = null;
+      imageRefName = '';
+      renderComposerAttachments();
+      return;
+    }
+    if (e.target.closest('[data-clear-vid-ref]')) {
+      videoInitDataUrl = null;
+      videoInitName = '';
+      renderComposerAttachments();
     }
   });
+  const composerCard = $('#studio-composer-card');
+  if (composerCard) {
+    composerCard.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      composerCard.classList.add('drag-over');
+    });
+    composerCard.addEventListener('dragleave', () => composerCard.classList.remove('drag-over'));
+    composerCard.addEventListener('drop', (e) => {
+      e.preventDefault();
+      composerCard.classList.remove('drag-over');
+      if (e.dataTransfer?.files?.length) handleComposerFiles(e.dataTransfer.files);
+    });
+  }
+  $('#chat-input')?.addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((it) => it.type.startsWith('image/'));
+    if (imgItem) {
+      const f = imgItem.getAsFile();
+      if (f) {
+        e.preventDefault();
+        handleComposerFiles([f]);
+      }
+    }
+  });
+  $('#chat-messages')?.addEventListener('click', (e) => {
+    const refBtn = e.target.closest('[data-use-as-ref]');
+    if (!refBtn) return;
+    const entry = chatImageEntries[Number(refBtn.dataset.useAsRef)];
+    if (!entry) return;
+    if (entry.b64) {
+      imageRefDataUrl = `data:image/png;base64,${entry.b64}`;
+      imageRefName = entry.filename || '生成结果.png';
+      renderComposerAttachments();
+      showToast('已设为参考图，可直接继续修改生成');
+    } else if (entry.url) {
+      fetch(entry.url)
+        .then((r) => r.blob())
+        .then((blob) => readFileAsDataUrl(blob))
+        .then((url) => {
+          imageRefDataUrl = url;
+          imageRefName = entry.filename || '生成结果.png';
+          renderComposerAttachments();
+          showToast('已设为参考图，可直接继续修改生成');
+        })
+        .catch(() => showToast('无法读取参考图'));
+    }
+  });
+
+  // Dedicated AI Voice Workstation events (TTS + ASR + Mic Recorder)
+  $$('#voice-submode-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (chatStreaming || isRecording) return;
+      voiceSubMode = btn.dataset.voiceMode;
+      renderChatHeader();
+      renderVoiceResults();
+    });
+  });
+  $$('#voice-group-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      voiceGroup = btn.dataset.vgroup;
+      const opts = getVoiceOptionsForModel(getEffectiveTtsModel(), voiceGroup).options;
+      chatAudSid = opts[0]?.sid ?? 0;
+      renderVoiceControls();
+    });
+  });
+  $('#select-voice-id')?.addEventListener('change', (e) => {
+    chatAudSid = Number(e.target.value) || 0;
+  });
+  const stepVoice = (delta) => {
+    const opts = getVoiceOptionsForModel(getEffectiveTtsModel(), voiceGroup).options;
+    if (!opts.length) return;
+    const idx = Math.max(0, opts.findIndex((o) => o.sid === chatAudSid));
+    const nextIdx = (idx + delta + opts.length) % opts.length;
+    chatAudSid = opts[nextIdx].sid;
+    renderVoiceControls();
+  };
+  $('#btn-voice-prev')?.addEventListener('click', () => stepVoice(-1));
+  $('#btn-voice-next')?.addEventListener('click', () => stepVoice(1));
+  $('#btn-voice-random')?.addEventListener('click', () => {
+    const opts = getVoiceOptionsForModel(getEffectiveTtsModel(), voiceGroup).options;
+    if (!opts.length) return;
+    const pick = opts[Math.floor(Math.random() * opts.length)];
+    chatAudSid = pick.sid;
+    renderVoiceControls();
+    showToast(`已切换音色 · ${pick.label}`);
+  });
+  $('#input-voice-speed')?.addEventListener('input', (e) => {
+    voiceSpeed = Number(e.target.value) || 1.0;
+    const lbl = $('#voice-speed-val');
+    if (lbl) lbl.textContent = `${voiceSpeed.toFixed(2).replace(/0$/, '')}x`;
+  });
+  $('#voice-tts-input')?.addEventListener('input', () => {
+    const cnt = $('#voice-char-count');
+    if (cnt) cnt.textContent = `${($('#voice-tts-input').value || '').trim().length} 字`;
+  });
+  $('#voice-tts-input')?.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      runVoiceTts();
+    }
+  });
+  $('#btn-voice-generate')?.addEventListener('click', runVoiceTts);
+
+  $('#btn-voice-record')?.addEventListener('click', toggleMicRecording);
+  $('#btn-audio-upload')?.addEventListener('click', () => {
+    if (chatStreaming || isRecording) return;
+    $('#input-audio-file')?.click();
+  });
+  $('#input-audio-file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) runVoiceAsrFile(file);
+  });
+  const voiceDropzone = $('#voice-dropzone');
+  if (voiceDropzone) {
+    voiceDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      voiceDropzone.classList.add('drag-over');
+    });
+    voiceDropzone.addEventListener('dragleave', () => voiceDropzone.classList.remove('drag-over'));
+    voiceDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      voiceDropzone.classList.remove('drag-over');
+      const f = e.dataTransfer?.files?.[0];
+      if (f) runVoiceAsrFile(f);
+    });
+  }
+  $('#voice-asr-results')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-copy-asr]');
+    if (!btn) return;
+    const entry = voiceAsrEntries[Number(btn.dataset.copyAsr)];
+    if (entry?.text) copyText(entry.text, null, '已复制识别文本');
+  });
+
   $('#btn-chat-clear').addEventListener('click', () => {
     if (chatMode === 'image') {
       chatImageEntries = [];
     } else if (chatMode === 'video') {
       chatVideoEntries = [];
     } else if (chatMode === 'audio') {
-      chatAudioEntries = [];
+      if (voiceSubMode === 'asr') voiceAsrEntries = [];
+      else voiceTtsEntries = [];
     } else {
       if (chatStreaming && chatAbort) chatAbort.abort();
       chatMessages = [];
       chatLastTps = null;
     }
-    renderChatHeader();
-    renderChatMessages();
+    renderStudioView();
   });
   $('#btn-chat-send').addEventListener('click', sendQuickChat);
   $('#chat-input').addEventListener('keydown', (e) => {
@@ -2274,7 +2960,7 @@ function bindEvents() {
   $('#chat-input').addEventListener('input', (e) => {
     const el = e.target;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(120, el.scrollHeight)}px`;
+    el.style.height = `${Math.min(160, el.scrollHeight)}px`;
   });
 
   // GitHub Auto-Update actions

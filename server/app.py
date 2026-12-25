@@ -269,6 +269,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "sizeGb": im["sizeGb"],
                 "estMetric": im.get("estMetric", "~5s/图"),
                 "defaultSize": im.get("defaultSize", "1024x1024"),
+                "refMode": im.get("refMode", "img2img"),
             }
         )
     for vm in discovered_vid:
@@ -280,6 +281,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "vramGb": vm["vramGb"],
                 "sizeGb": vm["sizeGb"],
                 "estMetric": vm.get("estMetric", "~45s/段"),
+                "supportsI2V": bool(vm.get("supportsI2V")),
                 "defaultWidth": vm.get("defaultWidth", 832),
                 "defaultHeight": vm.get("defaultHeight", 480),
                 "videoFrames": vm.get("videoFrames", 33),
@@ -296,6 +298,8 @@ def _build_snapshot() -> dict[str, Any]:
                 "vramGb": am["vramGb"],
                 "sizeGb": am["sizeGb"],
                 "estMetric": am.get("estMetric", "语音"),
+                "voiceProfile": am.get("voiceProfile", "single"),
+                "speakerCount": am.get("speakerCount", 1),
             }
         )
 
@@ -885,6 +889,9 @@ class GenerateImageReq(BaseModel):
     seed: int | None = None
     model: str | None = None
     response_format: str = "b64_json"
+    init_image: str | None = None
+    ref_images: list[str] | None = None
+    strength: float | None = None
 
 
 async def _ensure_running_image_model(preferred_id: str | None = None) -> list[str]:
@@ -923,6 +930,9 @@ async def api_quick_generate_image(req: GenerateImageReq):
             req.steps,
             req.cfg_scale,
             req.seed,
+            req.init_image,
+            req.ref_images,
+            req.strength,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -950,6 +960,7 @@ class GenerateVideoReq(BaseModel):
     seed: int | None = None
     model: str | None = None
     output_format: str = "webm"
+    init_image: str | None = None
 
 
 async def _ensure_running_video_model(preferred_id: str | None = None) -> list[str]:
@@ -991,6 +1002,7 @@ async def api_quick_generate_video(req: GenerateVideoReq):
             req.cfg_scale,
             req.seed,
             req.output_format,
+            req.init_image,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -1651,10 +1663,15 @@ async def v1_images_generations(request: Request):
     steps = body.get("steps")
     cfg = body.get("cfg_scale")
     seed = body.get("seed")
+    init_image = body.get("init_image")
+    ref_images = body.get("ref_images")
+    strength = body.get("strength")
     fmt = str(body.get("response_format") or "b64_json").lower()
 
     try:
-        res = await asyncio.to_thread(sd_runtime.generate, prompt, size, n, neg, steps, cfg, seed)
+        res = await asyncio.to_thread(
+            sd_runtime.generate, prompt, size, n, neg, steps, cfg, seed, init_image, ref_images, strength
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -1699,6 +1716,7 @@ async def v1_videos_generations(request: Request):
     steps = body.get("steps")
     cfg = body.get("cfg_scale")
     seed = body.get("seed")
+    init_image = body.get("init_image")
     out_fmt = str(body.get("output_format") or "webm").lower()
     resp_fmt = str(body.get("response_format") or "url").lower()
 
@@ -1715,6 +1733,7 @@ async def v1_videos_generations(request: Request):
             cfg,
             seed,
             out_fmt,
+            init_image,
         )
     except Exception as exc:
         raise HTTPException(

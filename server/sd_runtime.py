@@ -69,6 +69,7 @@ IMAGE_BUNDLES: list[dict[str, Any]] = [
         "id": "flux-2-klein-4b",
         "name": "FLUX.2 Klein 4B 超轻",
         "author": "black-forest-labs / unsloth",
+        "refMode": "ref",
         "vramGb": 4.6,
         "sizeGb": 4.81,
         "estMetric": "~3s/图",
@@ -105,6 +106,7 @@ IMAGE_BUNDLES: list[dict[str, Any]] = [
         "id": "flux-2-klein-9b",
         "name": "FLUX.2 Klein 9B 精绘",
         "author": "black-forest-labs / unsloth",
+        "refMode": "ref",
         "vramGb": 8.6,
         "sizeGb": 10.27,
         "estMetric": "~6s/图",
@@ -306,6 +308,7 @@ IMAGE_BUNDLES: list[dict[str, Any]] = [
         "id": "flux-kontext-dev",
         "name": "FLUX.1 Kontext 构图精控",
         "author": "BFL / QuantStack",
+        "refMode": "ref",
         "vramGb": 8.6,
         "sizeGb": 9.57,
         "estMetric": "~18s/图",
@@ -873,6 +876,7 @@ def discover_image_models(extra_download_dir: str | None = None) -> list[dict[st
                     "sizeGb": round(total_bytes / (1024**3), 2),
                     "estMetric": b["estMetric"],
                     "defaultSize": b.get("defaultSize", "1024x1024"),
+                    "refMode": b.get("refMode", "img2img"),
                     "steps": b.get("steps", 8),
                     "cfgScale": b.get("cfgScale", 1.0),
                     "samplingMethod": b.get("samplingMethod"),
@@ -903,6 +907,7 @@ def discover_image_models(extra_download_dir: str | None = None) -> list[dict[st
                     "sizeGb": size_gb,
                     "estMetric": "~4s/图",
                     "defaultSize": "512x512",
+                    "refMode": "img2img",
                     "steps": 20,
                     "cfgScale": 5.0,
                     "samplingMethod": "euler_a",
@@ -942,6 +947,7 @@ def discover_video_models(extra_download_dir: str | None = None) -> list[dict[st
                     "vramGb": b["vramGb"],
                     "sizeGb": round(total_bytes / (1024**3), 2),
                     "estMetric": b["estMetric"],
+                    "supportsI2V": b["id"].startswith("wan-2.2-"),
                     "defaultWidth": b.get("defaultWidth", 832),
                     "defaultHeight": b.get("defaultHeight", 480),
                     "videoFrames": b.get("videoFrames", 33),
@@ -1132,44 +1138,124 @@ class SdRuntime:
         steps: int | None = None,
         cfg_scale: float | None = None,
         seed: int | None = None,
+        init_image: str | None = None,
+        ref_images: list[str] | None = None,
+        strength: float | None = None,
     ) -> dict[str, Any]:
         if not self.is_alive() or not self.active_model_cfg or self.active_category != "image":
             raise RuntimeError("请先启用一个图像模型")
 
         cfg = self.active_model_cfg
         use_size = size or cfg.get("defaultSize") or "1024x1024"
-        extra: dict[str, Any] = {}
-        if negative_prompt:
-            extra["negative_prompt"] = negative_prompt
-        if steps is not None:
-            extra["sample_steps"] = int(steps)
-        if cfg_scale is not None:
-            extra["cfg_scale"] = float(cfg_scale)
-        if seed is not None:
-            extra["seed"] = int(seed)
+        clean_refs = [u for u in (ref_images or []) if isinstance(u, str) and u.strip()]
+        has_img_input = bool((init_image and init_image.strip()) or clean_refs)
 
-        final_prompt = prompt
-        if extra:
-            final_prompt = f"{prompt} <sd_cpp_extra_args>{json.dumps(extra, ensure_ascii=False)}</sd_cpp_extra_args>"
-
-        payload = {
-            "prompt": final_prompt,
-            "n": max(1, min(4, int(n))),
-            "size": use_size,
-            "output_format": "png",
-        }
         t0 = time.perf_counter()
-        with httpx.Client(timeout=300.0, trust_env=False) as client:
-            resp = client.post(f"{SD_INTERNAL_BASE}/v1/images/generations", json=payload)
-            if resp.status_code != 200:
-                raise RuntimeError(f"生图失败 ({resp.status_code}): {resp.text[:300]}")
-            data = resp.json()
+        raw_images: list[dict[str, Any]] = []
+        created_ts = int(time.time())
+
+        if has_img_input:
+            # Use sd-server native /sdcpp/v1/img_gen endpoint for ref_images / img2img
+            try:
+                w_str, h_str = use_size.lower().split("x", 1)
+                use_w, use_h = int(w_str), int(h_str)
+            except Exception:
+                use_w, use_h = 1024, 1024
+
+            use_steps = int(steps if steps is not None else (cfg.get("steps") or 20))
+            use_cfg = float(cfg_scale if cfg_scale is not None else (cfg.get("cfgScale") or 1.0))
+            sample_params: dict[str, Any] = {
+                "sample_steps": use_steps,
+                "guidance": {"txt_cfg": use_cfg},
+            }
+            if cfg.get("samplingMethod"):
+                sample_params["sample_method"] = str(cfg["samplingMethod"])
+            if cfg.get("flowShift") is not None:
+                sample_params["flow_shift"] = float(cfg["flowShift"])
+
+            use_ref_mode = cfg.get("refMode") == "ref"
+            if use_ref_mode:
+                refs_payload = clean_refs if clean_refs else ([init_image.strip()] if init_image else [])
+                init_payload = None
+            else:
+                init_payload = (init_image.strip() if init_image else None) or (clean_refs[0] if clean_refs else None)
+                refs_payload = []
+
+            payload: dict[str, Any] = {
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "width": use_w,
+                "height": use_h,
+                "batch_count": max(1, min(4, int(n))),
+                "strength": max(0.1, min(1.0, float(strength if strength is not None else 0.72))),
+                "seed": int(seed) if seed is not None else -1,
+                "output_format": "png",
+                "auto_resize_ref_image": True,
+                "init_image": init_payload,
+                "ref_images": refs_payload,
+                "sample_params": sample_params,
+            }
+            with httpx.Client(timeout=60.0, trust_env=False) as client:
+                resp = client.post(f"{SD_INTERNAL_BASE}/sdcpp/v1/img_gen", json=payload)
+                if resp.status_code not in (200, 202):
+                    raise RuntimeError(f"参考图生图失败 ({resp.status_code}): {resp.text[:300]}")
+                job = resp.json()
+                job_id = job.get("id")
+                poll_url = job.get("poll_url") or (f"/sdcpp/v1/jobs/{job_id}" if job_id else "")
+                if not poll_url:
+                    raise RuntimeError("sd-server 未返回生图任务 ID")
+                deadline = time.time() + 360.0
+                while job.get("status") not in ("completed", "failed", "cancelled"):
+                    if not self.is_alive():
+                        raise RuntimeError("sd-server 进程意外退出，请检查显存或日志")
+                    if time.time() > deadline:
+                        raise RuntimeError("生图超时（6 分钟）")
+                    time.sleep(0.5)
+                    pr = client.get(f"{SD_INTERNAL_BASE}{poll_url}")
+                    if pr.status_code != 200:
+                        raise RuntimeError(f"查询生图任务失败 ({pr.status_code}): {pr.text[:240]}")
+                    job = pr.json()
+
+            if job.get("status") != "completed":
+                err_msg = (job.get("error") or {}).get("message") if isinstance(job.get("error"), dict) else str(job.get("error") or "")
+                raise RuntimeError(f"参考图生图失败: {err_msg or job.get('status')}")
+            result = job.get("result") or {}
+            raw_images = result.get("images") or ([{"b64_json": result["b64_json"]}] if result.get("b64_json") else [])
+        else:
+            extra: dict[str, Any] = {}
+            if negative_prompt:
+                extra["negative_prompt"] = negative_prompt
+            if steps is not None:
+                extra["sample_steps"] = int(steps)
+            if cfg_scale is not None:
+                extra["cfg_scale"] = float(cfg_scale)
+            if seed is not None:
+                extra["seed"] = int(seed)
+
+            final_prompt = prompt
+            if extra:
+                final_prompt = f"{prompt} <sd_cpp_extra_args>{json.dumps(extra, ensure_ascii=False)}</sd_cpp_extra_args>"
+
+            payload = {
+                "prompt": final_prompt,
+                "n": max(1, min(4, int(n))),
+                "size": use_size,
+                "output_format": "png",
+            }
+            with httpx.Client(timeout=300.0, trust_env=False) as client:
+                resp = client.post(f"{SD_INTERNAL_BASE}/v1/images/generations", json=payload)
+                if resp.status_code != 200:
+                    raise RuntimeError(f"生图失败 ({resp.status_code}): {resp.text[:300]}")
+                data = resp.json()
+            created_ts = int(data.get("created") or time.time())
+            raw_images = data.get("data") or []
+
         elapsed_s = round(time.perf_counter() - t0, 2)
 
         IMAGES_OUT_DIR.mkdir(parents=True, exist_ok=True)
         out_items: list[dict[str, Any]] = []
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        for idx, entry in enumerate(data.get("data") or []):
+        for idx, entry in enumerate(raw_images):
             b64 = entry.get("b64_json") or ""
             fname = f"{self.active_model_id}_{ts}_{idx + 1}.png"
             if b64:
@@ -1185,7 +1271,7 @@ class SdRuntime:
                 }
             )
         return {
-            "created": int(data.get("created") or time.time()),
+            "created": created_ts,
             "model": self.active_model_id,
             "modelName": self.active_model_name,
             "size": use_size,
@@ -1205,6 +1291,7 @@ class SdRuntime:
         cfg_scale: float | None = None,
         seed: int | None = None,
         output_format: str = "webm",
+        init_image: str | None = None,
     ) -> dict[str, Any]:
         if not self.is_alive() or not self.active_model_cfg or self.active_category != "video":
             raise RuntimeError("请先启用一个视频模型")
@@ -1238,6 +1325,8 @@ class SdRuntime:
             "output_format": use_fmt,
             "sample_params": sample_params,
         }
+        if init_image and init_image.strip():
+            payload["init_image"] = init_image.strip()
 
         t0 = time.perf_counter()
         with httpx.Client(timeout=60.0, trust_env=False) as client:

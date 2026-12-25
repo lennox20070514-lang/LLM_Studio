@@ -185,17 +185,17 @@ export const api = {
     });
   },
 
-  generateImage({ prompt, size }) {
+  generateImage({ prompt, size, init_image = null, ref_images = null, strength = null }) {
     return request('/api/images/generate', {
       method: 'POST',
-      body: JSON.stringify({ prompt, size })
+      body: JSON.stringify({ prompt, size, init_image, ref_images, strength })
     });
   },
 
-  generateVideo({ prompt, video_frames }) {
+  generateVideo({ prompt, video_frames, init_image = null }) {
     return request('/api/videos/generate', {
       method: 'POST',
-      body: JSON.stringify({ prompt, video_frames })
+      body: JSON.stringify({ prompt, video_frames, init_image })
     });
   },
 

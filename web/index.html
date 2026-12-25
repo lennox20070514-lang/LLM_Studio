@@ -29,6 +29,10 @@
           <span>模型</span>
           <span class="nav-dot" id="nav-dot-models"></span>
         </button>
+        <button class="nav-item" data-view="chat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>对话</span>
+        </button>
         <button class="nav-item" data-view="keys">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
           <span>API Keys</span>
@@ -63,11 +67,6 @@
         <div class="topbar-drag pywebview-drag-region" id="topbar-drag"></div>
 
         <div class="topbar-right">
-          <button class="dl-trigger chat-trigger" id="btn-chat-drawer" title="快速试聊" aria-label="快速试聊">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span class="chat-trigger-label">试聊</span>
-          </button>
-
           <div class="dl-manager-wrap" id="dl-manager-wrap">
             <button class="dl-trigger" id="btn-dl-manager" title="下载管理" aria-label="下载管理">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -229,6 +228,129 @@
 
           <!-- Active Category Models Grid -->
           <div class="model-list" id="model-list"></div>
+        </section>
+
+        <!-- VIEW 2: STUDIO CHAT & MULTIMODAL WORKSPACE -->
+        <section class="view view-studio" id="view-chat">
+          <div class="studio-head">
+            <div class="segmented studio-mode-seg" id="chat-mode-seg">
+              <button class="seg-btn active" data-chat-mode="text">对话</button>
+              <button class="seg-btn" data-chat-mode="image">生图</button>
+              <button class="seg-btn" data-chat-mode="video">视频</button>
+              <button class="seg-btn" data-chat-mode="audio">语音</button>
+            </div>
+            <div class="studio-head-right">
+              <div class="studio-model-pill">
+                <span class="pulse-dot" id="chat-status-dot"></span>
+                <span class="studio-model-name" id="chat-model-name">未运行模型</span>
+              </div>
+              <span class="badge mono hidden" id="chat-tps-chip"></span>
+              <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
+            </div>
+          </div>
+
+          <!-- Thread Workspace: Text / Image / Video -->
+          <div class="studio-thread-pane" id="studio-thread-pane">
+            <div class="studio-messages" id="chat-messages"></div>
+
+            <div class="card studio-composer-card" id="studio-composer-card">
+              <div class="composer-attachments hidden" id="composer-attachments"></div>
+
+              <textarea id="chat-input" class="studio-textarea" rows="1" placeholder="输入消息…（支持拖拽或添加代码/文档附件）"></textarea>
+
+              <div class="composer-footer">
+                <div class="composer-footer-left">
+                  <button class="btn-ghost btn-xs composer-attach-btn" id="btn-composer-attach" title="添加附件或参考图">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    <span id="composer-attach-label">附件</span>
+                  </button>
+                  <input type="file" id="input-composer-file" class="hidden" />
+
+                  <div class="segmented chat-size-seg hidden" id="chat-size-seg">
+                    <button class="seg-btn" data-img-size="512x512">512</button>
+                    <button class="seg-btn" data-img-size="768x768">768</button>
+                    <button class="seg-btn active" data-img-size="1024x1024">1024</button>
+                  </div>
+
+                  <div class="composer-strength-wrap hidden" id="composer-strength-wrap">
+                    <span class="muted-text">重绘</span>
+                    <input type="range" id="input-img-strength" class="studio-range" min="0.25" max="0.95" step="0.05" value="0.72" />
+                    <span class="mono muted-text" id="img-strength-val">0.72</span>
+                  </div>
+
+                  <div class="segmented chat-size-seg hidden" id="chat-vid-seg">
+                    <button class="seg-btn active" data-vid-frames="17">17帧 · 快速</button>
+                    <button class="seg-btn" data-vid-frames="33">33帧 · 2秒</button>
+                  </div>
+                </div>
+
+                <button class="btn-primary btn-xs studio-send-btn" id="btn-chat-send">发送</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dedicated AI Voice Workstation: TTS + ASR -->
+          <div class="studio-voice-pane hidden" id="studio-audio-pane">
+            <div class="voice-subhead">
+              <div class="segmented voice-submode-seg" id="voice-submode-seg">
+                <button class="seg-btn active" data-voice-mode="tts">文本转语音</button>
+                <button class="seg-btn" data-voice-mode="asr">语音转文字</button>
+              </div>
+            </div>
+
+            <!-- TTS Studio -->
+            <div class="voice-subpane" id="voice-tts-pane">
+              <div class="card voice-editor-card">
+                <textarea id="voice-tts-input" class="voice-textarea" rows="5" placeholder="输入或粘贴需要合成朗读的文本…"></textarea>
+                <div class="voice-controls-bar">
+                  <div class="voice-controls-left">
+                    <div class="voice-picker-wrap" id="voice-picker-wrap">
+                      <div class="segmented voice-group-seg hidden" id="voice-group-seg">
+                        <button class="seg-btn active" data-vgroup="zh_f">中文女声</button>
+                        <button class="seg-btn" data-vgroup="zh_m">中文男声</button>
+                        <button class="seg-btn" data-vgroup="en">英语</button>
+                      </div>
+                      <select class="select-input voice-select" id="select-voice-id"></select>
+                      <button class="btn-ghost btn-xs voice-step-btn hidden" id="btn-voice-prev" title="上一个音色">‹</button>
+                      <button class="btn-ghost btn-xs voice-step-btn hidden" id="btn-voice-next" title="下一个音色">›</button>
+                      <button class="btn-ghost btn-xs hidden" id="btn-voice-random" title="随机音色">随机</button>
+                      <span class="badge hidden" id="voice-single-badge">默认音色</span>
+                    </div>
+
+                    <label class="voice-speed-wrap">
+                      <span class="muted-text">语速</span>
+                      <input type="range" id="input-voice-speed" class="studio-range" min="0.7" max="1.5" step="0.05" value="1.0" />
+                      <span class="mono muted-text" id="voice-speed-val">1.0x</span>
+                    </label>
+                  </div>
+
+                  <div class="voice-controls-right">
+                    <span class="mono muted-text" id="voice-char-count">0 字</span>
+                    <button class="btn-primary btn-xs" id="btn-voice-generate">生成语音</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="voice-results" id="voice-tts-results"></div>
+            </div>
+
+            <!-- ASR Studio -->
+            <div class="voice-subpane hidden" id="voice-asr-pane">
+              <div class="card voice-dropzone" id="voice-dropzone">
+                <div class="voice-dropzone-icon">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                </div>
+                <div class="voice-dropzone-title" id="voice-drop-hint">拖拽音频文件至此，或直接录音识别</div>
+                <div class="voice-dropzone-actions">
+                  <button class="btn-primary btn-xs" id="btn-voice-record">开始录音</button>
+                  <button class="btn-secondary btn-xs" id="btn-audio-upload">选择音频文件</button>
+                  <input type="file" id="input-audio-file" class="hidden" accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*" />
+                </div>
+              </div>
+
+              <div class="voice-results" id="voice-asr-results"></div>
+            </div>
+          </div>
         </section>
 
         <!-- VIEW 2: API KEYS -->
@@ -467,7 +589,7 @@
           <div class="card about-card">
             <div class="about-left">
               <span class="about-brand">LLM Studio</span>
-              <span class="badge mono" id="about-version">v0.5.0</span>
+              <span class="badge mono" id="about-version">v0.6.0</span>
               <span class="about-update-note muted-text" id="about-update-note"></span>
             </div>
             <div class="about-actions">
@@ -515,60 +637,6 @@
       </div>
     </div>
   </div>
-
-  <!-- Minimal Quick Playground Drawer (Text / Image / Video / Audio) -->
-  <div class="chat-backdrop hidden" id="chat-backdrop"></div>
-  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="快速试玩">
-    <div class="chat-head">
-      <div class="chat-head-left">
-        <span class="pulse-dot" id="chat-status-dot"></span>
-        <span class="chat-model-name" id="chat-model-name">未运行模型</span>
-        <span class="badge mono hidden" id="chat-tps-chip"></span>
-      </div>
-      <div class="chat-head-actions">
-        <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
-        <button class="modal-close" id="btn-chat-close" aria-label="关闭">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-    </div>
-    <div class="chat-mode-strip">
-      <div class="segmented chat-mode-seg" id="chat-mode-seg">
-        <button class="seg-btn active" data-chat-mode="text">对话</button>
-        <button class="seg-btn" data-chat-mode="image">生图</button>
-        <button class="seg-btn" data-chat-mode="video">视频</button>
-        <button class="seg-btn" data-chat-mode="audio">语音</button>
-      </div>
-    </div>
-    <div class="chat-messages" id="chat-messages"></div>
-    <div class="chat-img-bar hidden" id="chat-img-bar">
-      <span class="muted-text">尺寸</span>
-      <div class="segmented chat-size-seg" id="chat-size-seg">
-        <button class="seg-btn" data-img-size="512x512">512</button>
-        <button class="seg-btn" data-img-size="768x768">768</button>
-        <button class="seg-btn active" data-img-size="1024x1024">1024</button>
-      </div>
-    </div>
-    <div class="chat-img-bar hidden" id="chat-vid-bar">
-      <span class="muted-text">时长</span>
-      <div class="segmented chat-size-seg" id="chat-vid-seg">
-        <button class="seg-btn active" data-vid-frames="17">17帧 · 快速</button>
-        <button class="seg-btn" data-vid-frames="33">33帧 · 2秒</button>
-      </div>
-    </div>
-    <div class="chat-img-bar hidden" id="chat-aud-bar">
-      <label class="chat-aud-sid-wrap">
-        <span class="muted-text">音色 ID</span>
-        <input type="number" id="input-aud-sid" class="ctx-num-input chat-aud-sid mono" min="0" max="200" value="0" />
-      </label>
-      <button class="btn-secondary btn-xs" id="btn-audio-upload">上传音频转文字</button>
-      <input type="file" id="input-audio-file" class="hidden" accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*" />
-    </div>
-    <div class="chat-composer">
-      <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="输入测试消息"></textarea>
-      <button class="btn-primary btn-xs chat-send-btn" id="btn-chat-send">发送</button>
-    </div>
-  </aside>
 
   <!-- Toast Feedback -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>

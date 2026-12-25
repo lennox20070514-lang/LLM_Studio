@@ -219,6 +219,18 @@ def _find_model_root(base_dir: Path) -> Path:
     return base_dir
 
 
+def _audio_voice_meta(bundle_id: str) -> tuple[str, int]:
+    if bundle_id in ("kokoro-multi-lang-v1_1", "kokoro-int8-multi-lang-v1_1"):
+        return "kokoro_v1_1", 103
+    if bundle_id == "vits-zh-hf-fanchen-C":
+        return "vits_multi", 187
+    if bundle_id == "vits-zh-aishell3":
+        return "vits_multi", 174
+    if bundle_id == "sherpa-onnx-vits-zh-ll":
+        return "vits_multi", 5
+    return "single", 1
+
+
 def discover_audio_models(extra_download_dir: str | None = None) -> list[dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for root in _audio_roots(extra_download_dir):
@@ -234,6 +246,7 @@ def discover_audio_models(extra_download_dir: str | None = None) -> list[dict[st
             if not any(inner.glob("*.onnx")):
                 continue
             total_b = sum(f.stat().st_size for f in inner.rglob("*") if f.is_file())
+            v_profile, spk_count = _audio_voice_meta(b["id"])
             found[b["id"]] = {
                 "id": b["id"],
                 "category": "audio",
@@ -243,6 +256,8 @@ def discover_audio_models(extra_download_dir: str | None = None) -> list[dict[st
                 "vramGb": b["vramGb"],
                 "sizeGb": round(total_b / (1024**3), 2),
                 "estMetric": b["estMetric"],
+                "voiceProfile": v_profile,
+                "speakerCount": spk_count,
                 "dir": str(mdir.resolve()),
                 "modelRoot": str(inner.resolve()),
             }
