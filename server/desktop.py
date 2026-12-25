@@ -16,6 +16,7 @@ import uvicorn
 
 from server.app import GATEWAY_PORT, app, audio_runtime, db, register_window_activator, runtime, sd_runtime
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
+from server.tray_menu import ModernTrayMenu
 from server.version import APP_ID, APP_NAME
 
 _STARTUP_BG_MAP: dict[tuple[str, str], str] = {
@@ -236,6 +237,7 @@ def main(argv: list[str] | None = None) -> None:
     holder: list = []
     maximized = [False]
     tray_ref: list = [None]
+    tray_menu_ref: list = [None]
     tray_keepalive: list = []
     force_quit = [False]
     shown_tray_tip = [False]
@@ -251,6 +253,13 @@ def main(argv: list[str] | None = None) -> None:
             pass
 
     def dispose_tray() -> None:
+        tm = tray_menu_ref[0]
+        if tm is not None:
+            try:
+                tm.dispose()
+            except Exception:
+                pass
+            tray_menu_ref[0] = None
         ni = tray_ref[0]
         if ni is not None:
             try:
@@ -396,84 +405,129 @@ def main(argv: list[str] | None = None) -> None:
     )
     holder.append(win)
 
+    def reset_window_position() -> None:
+        if not holder:
+            return
+        win_obj = holder[0]
+        try:
+            import System  # type: ignore
+            import System.Drawing as Drawing  # type: ignore
+            import System.Windows.Forms as WinForms  # type: ignore
+
+            form = win_obj.native
+
+            def _do_reset() -> None:
+                wa = WinForms.Screen.PrimaryScreen.WorkingArea
+                w = min(1140, max(880, wa.Width - 48))
+                h = min(760, max(620, wa.Height - 48))
+                x = wa.Left + max(0, (wa.Width - w) // 2)
+                y = wa.Top + max(0, (wa.Height - h) // 2)
+                form.WindowState = WinForms.FormWindowState.Normal
+                maximized[0] = False
+                form.Size = Drawing.Size(int(w), int(h))
+                form.Location = Drawing.Point(int(x), int(y))
+                form.ShowInTaskbar = True
+                form.Show()
+                form.Activate()
+                form.TopMost = True
+                form.TopMost = False
+
+            if form.InvokeRequired:
+                form.BeginInvoke(System.Action(_do_reset))
+            else:
+                _do_reset()
+        except Exception:
+            show_from_tray()
+
     def _setup_winforms_tray(form, icon_obj) -> None:
         import System.Windows.Forms as WinForms  # type: ignore
 
         ni = WinForms.NotifyIcon()
-        ni.Text = APP_NAME
+        ni.Text = f"{APP_NAME} · 待机"
         if icon_obj is not None:
             ni.Icon = icon_obj
         ni.Visible = True
 
-        menu = WinForms.ContextMenuStrip()
-        item_open = WinForms.ToolStripMenuItem(f"打开 {APP_NAME}")
-        item_status = WinForms.ToolStripMenuItem("状态：待机")
-        item_status.Enabled = False
-        item_stop = WinForms.ToolStripMenuItem("停止模型（释放显存）")
-        item_quit = WinForms.ToolStripMenuItem("彻底退出")
+        tray_menu = ModernTrayMenu(
+            lambda: db.get_settings().get("themeMode", "light") == "dark"
+        )
+        tray_menu_ref[0] = tray_menu
 
-        menu.Items.Add(item_open)
-        menu.Items.Add(item_status)
-        menu.Items.Add(item_stop)
-        menu.Items.Add(WinForms.ToolStripSeparator())
-        menu.Items.Add(item_quit)
+        def on_open() -> None:
+            show_from_tray()
 
-        def on_menu_opening(_sender, _args) -> None:
-            active_names = []
+        def on_reset_pos() -> None:
+            reset_window_position()
+
+        def on_stop() -> None:
+            def _stop_all() -> None:
+                runtime.stop()
+                sd_runtime.stop()
+                audio_runtime.stop()
+
+            threading.Thread(target=_stop_all, daemon=True).start()
+
+        def on_quit() -> None:
+            quit_app()
+
+        def _build_menu_rows() -> list[dict]:
+            active_names: list[str] = []
             if runtime.is_alive() and runtime.active_model_name:
                 active_names.append(runtime.active_model_name)
             if sd_runtime.is_alive() and sd_runtime.active_model_name:
                 active_names.append(sd_runtime.active_model_name)
             active_names.extend(audio_runtime.get_active_names())
+
             if active_names:
                 joined = " + ".join(active_names)
-                item_status.Text = f"运行中：{joined}"
-                item_stop.Enabled = True
                 ni.Text = f"{APP_NAME} · {joined}"[:63]
+                rows: list[dict] = [
+                    {"kind": "status", "label": joined, "running": True},
+                    {"kind": "sep"},
+                    {"kind": "item", "label": f"打开 {APP_NAME}", "on_click": on_open},
+                    {"kind": "item", "label": "停止模型", "on_click": on_stop},
+                    {"kind": "item", "label": "重置窗口位置", "on_click": on_reset_pos},
+                    {"kind": "sep"},
+                    {"kind": "item", "label": "退出", "danger": True, "on_click": on_quit},
+                ]
             else:
-                item_status.Text = "状态：待机"
-                item_stop.Enabled = False
                 ni.Text = f"{APP_NAME} · 待机"
+                rows = [
+                    {"kind": "status", "label": "待机", "running": False},
+                    {"kind": "sep"},
+                    {"kind": "item", "label": f"打开 {APP_NAME}", "on_click": on_open},
+                    {"kind": "item", "label": "重置窗口位置", "on_click": on_reset_pos},
+                    {"kind": "sep"},
+                    {"kind": "item", "label": "退出", "danger": True, "on_click": on_quit},
+                ]
+            return rows
 
-        def on_open(_sender, _args) -> None:
-            show_from_tray()
-
-        def on_stop(_sender, _args) -> None:
-            def _stop_all() -> None:
-                runtime.stop()
-                sd_runtime.stop()
-                audio_runtime.stop()
-            threading.Thread(target=_stop_all, daemon=True).start()
-
-        def on_quit(_sender, _args) -> None:
-            quit_app()
-
-        def on_mouse_click(_sender, args) -> None:
-            if args.Button == WinForms.MouseButtons.Left:
+        def on_mouse_up(_sender, args) -> None:
+            if args.Button == WinForms.MouseButtons.Right:
+                if not tray_menu.was_just_hidden():
+                    tray_menu.show_at_cursor(_build_menu_rows())
+            elif args.Button == WinForms.MouseButtons.Left:
+                tray_menu.hide()
                 show_from_tray()
 
-        menu.Opening += on_menu_opening
-        item_open.Click += on_open
-        item_stop.Click += on_stop
-        item_quit.Click += on_quit
-        ni.MouseClick += on_mouse_click
-        ni.DoubleClick += on_open
-        ni.ContextMenuStrip = menu
+        def on_double_click(_sender, _args) -> None:
+            tray_menu.hide()
+            show_from_tray()
+
+        ni.MouseUp += on_mouse_up
+        ni.DoubleClick += on_double_click
         tray_ref[0] = ni
         # Hold strong references so pythonnet/GC never disposes the tray icon or delegates
         tray_keepalive[:] = [
             ni,
             icon_obj,
-            menu,
-            item_open,
-            item_status,
-            item_stop,
-            item_quit,
-            on_menu_opening,
+            tray_menu,
             on_open,
+            on_reset_pos,
             on_stop,
             on_quit,
-            on_mouse_click,
+            on_mouse_up,
+            on_double_click,
         ]
 
         def on_form_closing(_sender, args) -> None:
