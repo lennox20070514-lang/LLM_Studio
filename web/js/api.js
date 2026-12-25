@@ -123,6 +123,20 @@ export const api = {
     return request(`/api/models/quants?${params.toString()}`);
   },
 
+  scanLocalModels(path, category = 'llm') {
+    return request('/api/models/local-scan', {
+      method: 'POST',
+      body: JSON.stringify({ path, category })
+    });
+  },
+
+  importLocalModels(items) {
+    return request('/api/models/local-import', {
+      method: 'POST',
+      body: JSON.stringify({ items })
+    });
+  },
+
   openDir(target = 'models', path = null) {
     return request('/api/system/open-dir', {
       method: 'POST',

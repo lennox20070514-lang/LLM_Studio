@@ -1069,6 +1069,8 @@ class SdRuntime:
                 cmd += ["--llm", slots["llm"]]
             if slots.get("clip_l"):
                 cmd += ["--clip_l", slots["clip_l"]]
+            if slots.get("clip_g"):
+                cmd += ["--clip_g", slots["clip_g"]]
             if slots.get("t5xxl"):
                 cmd += ["--t5xxl", slots["t5xxl"]]
 

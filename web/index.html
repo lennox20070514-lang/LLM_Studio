@@ -112,7 +112,7 @@
                 <span class="label-with-tip">
                   <span>智能模态</span>
                   <span class="help-tip" tabindex="0" aria-label="智能模态说明">?
-                    <span class="help-popover">显存充足时多模态并行运行；显存不足时自动腾换显存（空间换时间），空闲后按需恢复主模型。</span>
+                    <span class="help-popover">显存充足时多模态并行运行；显存不足时自动腾换显存，空闲后按需恢复主模型。</span>
                   </span>
                 </span>
                 <button class="switch on" id="toggle-smart-modality" role="switch" aria-checked="true">
@@ -625,12 +625,37 @@
         </button>
       </div>
 
-      <div class="modal-custom-row">
+      <div class="modal-custom-row" id="modal-online-bar">
         <input type="text" id="input-model-search" class="text-input" placeholder="搜索模型" />
         <button class="btn-secondary" id="btn-model-search">搜索</button>
+        <button class="btn-secondary" id="btn-open-local-import" title="从本地文件夹导入已下载模型">本地导入</button>
       </div>
 
       <div class="catalog-list" id="catalog-list"></div>
+
+      <div class="local-import-panel hidden" id="local-import-panel">
+        <div class="local-hint-box">
+          <div class="local-hint-top">
+            <span class="local-hint-label">支持识别格式</span>
+            <button class="btn-ghost btn-xs" id="btn-local-back">返回在线</button>
+          </div>
+          <div class="local-hint-formats mono" id="local-hint-formats"></div>
+          <div class="local-hint-tip muted-text" id="local-hint-tip"></div>
+        </div>
+
+        <div class="modal-custom-row">
+          <input type="text" id="input-local-path" class="text-input mono" placeholder="选择或输入本地模型文件夹路径" />
+          <button class="btn-secondary native-only" id="btn-pick-local-dir">选择文件夹</button>
+          <button class="btn-primary" id="btn-scan-local">扫描</button>
+        </div>
+
+        <div class="local-scan-bar hidden" id="local-scan-bar">
+          <span class="muted-text mono" id="local-scan-summary"></span>
+          <button class="btn-primary btn-xs hidden" id="btn-import-all">全部导入</button>
+        </div>
+
+        <div class="catalog-list" id="local-import-list"></div>
+      </div>
     </div>
   </div>
 

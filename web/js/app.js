@@ -61,6 +61,10 @@ let recSamples = [];
 let recSampleRate = 48000;
 let openQuantIdx = -1;
 let loadingQuantIdx = -1;
+let localImportMode = false;
+let localScanItems = [];
+let localScanPath = '';
+let isScanningLocal = false;
 let confirmCallback = null;
 let themeState = {
   mode: 'light',
@@ -482,7 +486,15 @@ function buildModelCard(m) {
         ${speedHtml}
       </div>
       <div class="model-card-actions">
-        <button class="icon-trash ${confirmingDel ? 'confirming' : ''}" data-action="delete" data-id="${m.id}" title="${confirmingDel ? '再点一次删除模型文件' : '删除本地模型'}" aria-label="删除模型">
+        <button class="icon-trash ${confirmingDel ? 'confirming' : ''}" data-action="delete" data-id="${m.id}" title="${
+          m.imported
+            ? confirmingDel
+              ? '再点一次移出列表（不删原文件）'
+              : '从列表移出（保留原文件）'
+            : confirmingDel
+            ? '再点一次删除模型文件'
+            : '删除本地模型'
+        }" aria-label="${m.imported ? '移出模型' : '删除模型'}">
           ${TRASH_SVG}
           ${confirmingDel ? '<span class="trash-confirm-label">确认</span>' : ''}
         </button>
@@ -1012,6 +1024,10 @@ function openAddModal(category) {
   searchResults = null;
   openQuantIdx = -1;
   loadingQuantIdx = -1;
+  localImportMode = false;
+  localScanItems = [];
+  localScanPath = '';
+  isScanningLocal = false;
   const curated = (snap.catalog && snap.catalog[category]) || [];
   searchNextOffset = curated.length;
   searchHasMore = true;
@@ -1021,6 +1037,8 @@ function openAddModal(category) {
   $('#modal-title').textContent = `添加${CATEGORY_LABEL[category]}模型`;
   $('#modal-mirror-badge').textContent = mirror ? mirror.name : 'ModelScope';
   $('#input-model-search').value = '';
+  if ($('#input-local-path')) $('#input-local-path').value = '';
+  syncAddModalMode();
   renderCatalog();
   $('#catalog-list').scrollTop = 0;
   $('#add-modal').classList.remove('hidden');
@@ -1032,9 +1050,96 @@ function closeAddModal() {
   searchSeq++;
   isSearching = false;
   isLoadingMore = false;
+  isScanningLocal = false;
+  localImportMode = false;
   openQuantIdx = -1;
   loadingQuantIdx = -1;
   $('#add-modal').classList.add('hidden');
+}
+
+function syncAddModalMode() {
+  const mirror = snap?.mirrors?.find((m) => m.id === snap.activeMirror);
+  $('#modal-online-bar')?.classList.toggle('hidden', localImportMode);
+  $('#catalog-list')?.classList.toggle('hidden', localImportMode);
+  $('#local-import-panel')?.classList.toggle('hidden', !localImportMode);
+  const badge = $('#modal-mirror-badge');
+  if (badge) {
+    badge.textContent = localImportMode ? '本地导入' : mirror ? mirror.name : 'ModelScope';
+  }
+  if (localImportMode) {
+    const hints = (snap?.importHints && snap.importHints[activeCategory]) || {
+      formats: '.gguf / .safetensors / .onnx',
+      tip: '选择模型目录自动扫描识别，导入不复制原文件。'
+    };
+    const fmtEl = $('#local-hint-formats');
+    const tipEl = $('#local-hint-tip');
+    if (fmtEl) fmtEl.textContent = hints.formats || '';
+    if (tipEl) tipEl.textContent = hints.tip || '';
+    renderLocalImportList();
+  }
+}
+
+function renderLocalImportList() {
+  const list = $('#local-import-list');
+  const bar = $('#local-scan-bar');
+  const summary = $('#local-scan-summary');
+  const allBtn = $('#btn-import-all');
+  if (!list) return;
+
+  if (isScanningLocal) {
+    bar?.classList.add('hidden');
+    list.innerHTML = '<div class="catalog-empty muted-text">正在扫描本地目录…</div>';
+    return;
+  }
+
+  if (!localScanPath) {
+    bar?.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+
+  if (!localScanItems.length) {
+    bar?.classList.add('hidden');
+    list.innerHTML = `<div class="catalog-empty muted-text">未检测到可识别的${CATEGORY_LABEL[activeCategory]}模型</div>`;
+    return;
+  }
+
+  const importable = localScanItems.filter((it) => !it.alreadyExists && it.ready !== false);
+  if (bar && summary && allBtn) {
+    bar.classList.remove('hidden');
+    summary.textContent = `发现 ${localScanItems.length} 个模型`;
+    allBtn.classList.toggle('hidden', importable.length < 2);
+  }
+
+  list.innerHTML = localScanItems
+    .map((it, idx) => {
+      const subTag = it.subkind ? `${it.subkind.toUpperCase()} · ` : '';
+      const fmtTag = it.formatTag ? `<span class="catalog-author mono">${escapeHtml(it.formatTag)}</span>` : '';
+      let actionHtml = '';
+      if (it.alreadyExists) {
+        actionHtml = '<span class="badge">已存在</span>';
+      } else if (it.ready === false) {
+        actionHtml =
+          '<span class="catalog-manual-tag" title="缺少配套 VAE 或编码器，放入同目录或在线下载同类一键包即可自动复用">缺组件</span>';
+      } else {
+        actionHtml = `<button class="btn-primary btn-xs" data-local-import-idx="${idx}">导入</button>`;
+      }
+      return `
+        <div class="catalog-item">
+          <div class="catalog-item-main">
+            <div class="catalog-info">
+              <div class="catalog-name-row">
+                <div class="catalog-name">${escapeHtml(it.name)}</div>
+                ${fmtTag}
+              </div>
+              <div class="catalog-meta mono">${subTag}${it.sizeGb} GB · 约 ${it.vramGb} GB 显存</div>
+            </div>
+            ${actionHtml}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
 }
 
 function getDisplayedCatalog() {
@@ -2224,7 +2329,11 @@ function renderAll() {
   renderStatsView();
   renderSettingsView();
   if (!$('#add-modal').classList.contains('hidden')) {
-    renderCatalog();
+    if (localImportMode) {
+      renderLocalImportList();
+    } else {
+      renderCatalog();
+    }
   }
 }
 
@@ -2245,7 +2354,7 @@ async function handleModelAction(action, id) {
     try {
       const res = await api.deleteModel(id);
       snap = res.snapshot;
-      showToast('模型文件已删除');
+      showToast(res.removedImport ? '已移出列表（已保留本地原文件）' : '模型文件已删除');
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -2615,6 +2724,95 @@ function bindEvents() {
     if (e.key === 'Enter') runOnlineSearch(false);
   });
   $('#btn-model-search').addEventListener('click', () => runOnlineSearch(false));
+
+  // Local model scan & zero-copy import inside Add Modal
+  const runLocalScan = async (overridePath = null) => {
+    const p = (overridePath !== null ? overridePath : $('#input-local-path')?.value || '').trim();
+    if (!p) {
+      showToast('请先选择或输入文件夹路径');
+      return;
+    }
+    if ($('#input-local-path')) $('#input-local-path').value = p;
+    localScanPath = p;
+    isScanningLocal = true;
+    renderLocalImportList();
+    try {
+      const res = await api.scanLocalModels(p, activeCategory);
+      localScanItems = res.items || [];
+      localScanPath = res.path || p;
+    } catch (err) {
+      localScanItems = [];
+      showToast(err.message);
+    } finally {
+      isScanningLocal = false;
+      renderLocalImportList();
+    }
+  };
+
+  $('#btn-open-local-import')?.addEventListener('click', () => {
+    localImportMode = true;
+    syncAddModalMode();
+    setTimeout(() => $('#input-local-path')?.focus(), 40);
+  });
+
+  $('#btn-local-back')?.addEventListener('click', () => {
+    localImportMode = false;
+    syncAddModalMode();
+    setTimeout(() => $('#input-model-search')?.focus(), 40);
+  });
+
+  $('#btn-pick-local-dir')?.addEventListener('click', async () => {
+    if (!window.pywebview?.api?.pick_folder) return;
+    const initDir = ($('#input-local-path')?.value || '').trim() || snap?.downloadDir || '';
+    const chosen = await window.pywebview.api.pick_folder(initDir);
+    if (chosen) {
+      await runLocalScan(chosen);
+    }
+  });
+
+  $('#btn-scan-local')?.addEventListener('click', () => runLocalScan());
+  $('#input-local-path')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runLocalScan();
+  });
+
+  $('#local-import-list')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-local-import-idx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.localImportIdx);
+    const item = localScanItems[idx];
+    if (!item || item.alreadyExists || item.ready === false) return;
+    btn.disabled = true;
+    try {
+      const res = await api.importLocalModels([item]);
+      item.alreadyExists = true;
+      snap = res.snapshot;
+      renderAll();
+      showToast(`已导入 · ${item.name}`);
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message);
+    }
+  });
+
+  $('#btn-import-all')?.addEventListener('click', async () => {
+    const targets = localScanItems.filter((it) => !it.alreadyExists && it.ready !== false);
+    if (!targets.length) return;
+    const btn = $('#btn-import-all');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.importLocalModels(targets);
+      targets.forEach((it) => {
+        it.alreadyExists = true;
+      });
+      snap = res.snapshot;
+      renderAll();
+      showToast(`已导入 ${res.imported} 个本地模型`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   const startRuntimeInstall = async (backend) => {
     try {

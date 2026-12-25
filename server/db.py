@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import sqlite3
 import string
@@ -81,6 +82,14 @@ class StationDB:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_usage_date ON usage_events(date);
+
+                CREATE TABLE IF NOT EXISTS imported_models (
+                    id TEXT PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
                 """
             )
 
@@ -438,3 +447,52 @@ class StationDB:
                     }
                 )
         return series
+
+    # --- Imported Local Models ---
+    def list_imported_models(self, category: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if category:
+                rows = conn.execute(
+                    "SELECT config_json FROM imported_models WHERE category=? ORDER BY created_at DESC",
+                    (category,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT config_json FROM imported_models ORDER BY created_at DESC"
+                ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                cfg = json.loads(r["config_json"])
+                if isinstance(cfg, dict):
+                    cfg["imported"] = True
+                    out.append(cfg)
+            except Exception:
+                continue
+        return out
+
+    def upsert_imported_model(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        mid = str(cfg["id"])
+        cat = str(cfg["category"])
+        name = str(cfg.get("name") or mid)
+        clean = dict(cfg)
+        clean["imported"] = True
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO imported_models(id, category, name, config_json, created_at)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    category = excluded.category,
+                    name = excluded.name,
+                    config_json = excluded.config_json
+                """,
+                (mid, cat, name, json.dumps(clean, ensure_ascii=False), now),
+            )
+        return clean
+
+    def delete_imported_model(self, model_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM imported_models WHERE id=?", (model_id,))
+            return cur.rowcount > 0

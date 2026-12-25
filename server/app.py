@@ -37,6 +37,11 @@ from server.downloader import (
     search_models_paginated,
 )
 from server.hardware import get_gpu_live, get_hardware_snapshot
+from server.local_importer import (
+    FORMAT_HINTS,
+    is_imported_model_valid,
+    scan_local_models,
+)
 from server.paths import (
     AUDIO_OUT_DIR,
     DATA_DIR,
@@ -220,13 +225,75 @@ def _collect_unified_downloads(
     return items
 
 
+def _norm_path(p: str | None) -> str:
+    if not p:
+        return ""
+    try:
+        return os.path.normcase(str(Path(p).resolve()))
+    except Exception:
+        return os.path.normcase(str(p))
+
+
+def _model_path_key(m: dict[str, Any]) -> str:
+    for k in ("path", "primaryPath", "modelRoot", "dir"):
+        val = m.get(k)
+        if val:
+            return _norm_path(str(val))
+    return ""
+
+
+def _merge_imported(
+    discovered: list[dict[str, Any]], category: str
+) -> list[dict[str, Any]]:
+    out = list(discovered)
+    seen_ids = {m["id"] for m in out}
+    seen_paths = {_model_path_key(m) for m in out if _model_path_key(m)}
+    for im in db.list_imported_models(category):
+        if not is_imported_model_valid(im):
+            continue
+        pk = _model_path_key(im)
+        if im["id"] in seen_ids or (pk and pk in seen_paths):
+            continue
+        seen_ids.add(im["id"])
+        if pk:
+            seen_paths.add(pk)
+        out.append(im)
+    return out
+
+
+def _all_llm_models(download_dir: str) -> list[dict[str, Any]]:
+    return _merge_imported(discover_gguf_models(download_dir), "llm")
+
+
+def _all_image_models(download_dir: str) -> list[dict[str, Any]]:
+    return _merge_imported(discover_image_models(download_dir), "image")
+
+
+def _all_video_models(download_dir: str) -> list[dict[str, Any]]:
+    return _merge_imported(discover_video_models(download_dir), "video")
+
+
+def _all_audio_models(download_dir: str) -> list[dict[str, Any]]:
+    return _merge_imported(discover_audio_models(download_dir), "audio")
+
+
+def _all_models_by_category(category: str, download_dir: str) -> list[dict[str, Any]]:
+    if category == "image":
+        return _all_image_models(download_dir)
+    if category == "video":
+        return _all_video_models(download_dir)
+    if category == "audio":
+        return _all_audio_models(download_dir)
+    return _all_llm_models(download_dir)
+
+
 def _build_snapshot() -> dict[str, Any]:
     settings = db.get_settings()
     hw = get_hardware_snapshot()
-    discovered_llm = discover_gguf_models(settings["downloadDir"])
-    discovered_img = discover_image_models(settings["downloadDir"])
-    discovered_vid = discover_video_models(settings["downloadDir"])
-    discovered_aud = discover_audio_models(settings["downloadDir"])
+    discovered_llm = _all_llm_models(settings["downloadDir"])
+    discovered_img = _all_image_models(settings["downloadDir"])
+    discovered_vid = _all_video_models(settings["downloadDir"])
+    discovered_aud = _all_audio_models(settings["downloadDir"])
     stats_map = db.get_all_model_stats()
     running_ids = (
         runtime.get_running_ids()
@@ -257,6 +324,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "measuredTps": st.get("measuredTps"),
                 "tokens": st.get("tokens", 0),
                 "cacheHit": st.get("cacheHit", 0.0),
+                "imported": bool(m.get("imported")),
             }
         )
     for im in discovered_img:
@@ -270,6 +338,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "estMetric": im.get("estMetric", "~5s/图"),
                 "defaultSize": im.get("defaultSize", "1024x1024"),
                 "refMode": im.get("refMode", "img2img"),
+                "imported": bool(im.get("imported")),
             }
         )
     for vm in discovered_vid:
@@ -286,6 +355,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "defaultHeight": vm.get("defaultHeight", 480),
                 "videoFrames": vm.get("videoFrames", 33),
                 "fps": vm.get("fps", 16),
+                "imported": bool(vm.get("imported")),
             }
         )
     for am in discovered_aud:
@@ -300,6 +370,7 @@ def _build_snapshot() -> dict[str, Any]:
                 "estMetric": am.get("estMetric", "语音"),
                 "voiceProfile": am.get("voiceProfile", "single"),
                 "speakerCount": am.get("speakerCount", 1),
+                "imported": bool(am.get("imported")),
             }
         )
 
@@ -335,6 +406,7 @@ def _build_snapshot() -> dict[str, Any]:
         },
         "mirrors": get_mirrors_with_latency(),
         "catalog": MODEL_CATALOG,
+        "importHints": FORMAT_HINTS,
         "downloads": downloads.get_active(),
         "downloadQueue": _collect_unified_downloads(rt_status, sd_status, audio_status, upd_status),
         "runtime": rt_status,
@@ -491,6 +563,21 @@ def api_apply_update():
 
 @app.delete("/api/models/{model_id}")
 async def api_delete_model(model_id: str):
+    # Imported external models: unlink ONLY from SQLite registry, NEVER delete user's original files
+    imported_match = next(
+        (m for m in db.list_imported_models() if m["id"] == model_id), None
+    )
+    if imported_match:
+        cat = imported_match.get("category")
+        if cat == "llm" and runtime.is_alive() and runtime.active_model_id == model_id:
+            await asyncio.to_thread(runtime.stop)
+        elif cat in ("image", "video") and sd_runtime.is_alive() and sd_runtime.active_model_id == model_id:
+            await asyncio.to_thread(sd_runtime.stop)
+        elif cat == "audio":
+            audio_runtime.stop(model_id)
+        db.delete_imported_model(model_id)
+        return {"removedImport": True, "snapshot": _build_snapshot()}
+
     settings = db.get_settings()
     discovered_llm = discover_gguf_models(settings["downloadDir"])
     target_llm = next((m for m in discovered_llm if m["id"] == model_id), None)
@@ -648,7 +735,7 @@ class StartModelReq(BaseModel):
 async def api_start_model(req: StartModelReq):
     async with _swap_lock:
         settings = db.get_settings()
-        discovered_llm = discover_gguf_models(settings["downloadDir"])
+        discovered_llm = _all_llm_models(settings["downloadDir"])
         target_llm = next((m for m in discovered_llm if m["id"] == req.modelId), None)
         if target_llm:
             saved_ctx = db.get_model_ctx(target_llm["id"])
@@ -661,7 +748,7 @@ async def api_start_model(req: StartModelReq):
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             return {"swapped": swapped, "ctxSize": ctx, "snapshot": _build_snapshot()}
 
-        discovered_img = discover_image_models(settings["downloadDir"])
+        discovered_img = _all_image_models(settings["downloadDir"])
         target_img = next((m for m in discovered_img if m["id"] == req.modelId), None)
         if target_img:
             swapped = await _ensure_vram_for_sd(target_img)
@@ -671,7 +758,7 @@ async def api_start_model(req: StartModelReq):
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             return {"swapped": swapped, "snapshot": _build_snapshot()}
 
-        discovered_vid = discover_video_models(settings["downloadDir"])
+        discovered_vid = _all_video_models(settings["downloadDir"])
         target_vid = next((m for m in discovered_vid if m["id"] == req.modelId), None)
         if target_vid:
             swapped = await _ensure_vram_for_sd(target_vid)
@@ -681,7 +768,7 @@ async def api_start_model(req: StartModelReq):
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             return {"swapped": swapped, "snapshot": _build_snapshot()}
 
-        discovered_aud = discover_audio_models(settings["downloadDir"])
+        discovered_aud = _all_audio_models(settings["downloadDir"])
         target_aud = next((m for m in discovered_aud if m["id"] == req.modelId), None)
         if target_aud:
             try:
@@ -730,7 +817,7 @@ async def api_update_context(req: ContextReq):
     if runtime.is_alive() and runtime.active_model_id:
         db.set_model_ctx(runtime.active_model_id, req.ctxSize)
         settings = db.get_settings()
-        discovered = discover_gguf_models(settings["downloadDir"])
+        discovered = _all_llm_models(settings["downloadDir"])
         target = next((m for m in discovered if m["id"] == runtime.active_model_id), None)
         if target:
             try:
@@ -798,6 +885,62 @@ async def api_model_quants(repo: str):
     settings = db.get_settings()
     quants = await asyncio.to_thread(list_repo_quants, repo.strip(), settings["activeMirror"])
     return {"repo": repo.strip(), "quants": quants}
+
+
+class LocalScanReq(BaseModel):
+    path: str
+    category: str = "llm"
+
+
+class LocalImportReq(BaseModel):
+    items: list[dict[str, Any]]
+
+
+@app.post("/api/models/local-scan")
+async def api_local_scan(req: LocalScanReq):
+    settings = db.get_settings()
+    try:
+        res = await asyncio.to_thread(
+            scan_local_models, req.path, req.category, settings["downloadDir"]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    existing = _all_models_by_category(res["category"], settings["downloadDir"])
+    existing_ids = {m["id"] for m in existing}
+    existing_paths = {_model_path_key(m) for m in existing if _model_path_key(m)}
+    for it in res["items"]:
+        pk = _model_path_key(it)
+        it["alreadyExists"] = (it["id"] in existing_ids) or (
+            bool(pk) and pk in existing_paths
+        )
+    return res
+
+
+@app.post("/api/models/local-import")
+def api_local_import(req: LocalImportReq):
+    if not req.items:
+        raise HTTPException(status_code=400, detail="没有可导入的模型")
+    settings = db.get_settings()
+    imported_count = 0
+    for raw in req.items:
+        if not isinstance(raw, dict):
+            continue
+        cat = raw.get("category")
+        if cat not in FORMAT_HINTS:
+            continue
+        if raw.get("ready") is False:
+            continue
+        if not is_imported_model_valid(raw):
+            continue
+        existing = _all_models_by_category(cat, settings["downloadDir"])
+        existing_paths = {_model_path_key(m) for m in existing if _model_path_key(m)}
+        pk = _model_path_key(raw)
+        if pk and pk in existing_paths:
+            continue
+        clean = {k: v for k, v in raw.items() if k != "alreadyExists"}
+        db.upsert_imported_model(clean)
+        imported_count += 1
+    return {"imported": imported_count, "snapshot": _build_snapshot()}
 
 
 class QuickChatReq(BaseModel):
@@ -900,7 +1043,7 @@ async def _ensure_running_image_model(preferred_id: str | None = None) -> list[s
             if not preferred_id or preferred_id in ("local", sd_runtime.active_model_id):
                 return []
         settings = db.get_settings()
-        imgs = discover_image_models(settings["downloadDir"])
+        imgs = _all_image_models(settings["downloadDir"])
         if not imgs:
             raise HTTPException(
                 status_code=503,
@@ -969,7 +1112,7 @@ async def _ensure_running_video_model(preferred_id: str | None = None) -> list[s
             if not preferred_id or preferred_id in ("local", sd_runtime.active_model_id):
                 return []
         settings = db.get_settings()
-        vids = discover_video_models(settings["downloadDir"])
+        vids = _all_video_models(settings["downloadDir"])
         if not vids:
             raise HTTPException(
                 status_code=503,
@@ -1039,7 +1182,7 @@ def _ensure_running_audio(subkind: str, preferred_id: str | None = None) -> None
     if cur and (not preferred_id or preferred_id in ("local", cur["id"])):
         return
     settings = db.get_settings()
-    auds = [m for m in discover_audio_models(settings["downloadDir"]) if m.get("subkind") == subkind]
+    auds = [m for m in _all_audio_models(settings["downloadDir"]) if m.get("subkind") == subkind]
     if not auds:
         label = "语音合成 (TTS)" if subkind == "tts" else "语音识别 (ASR)"
         raise HTTPException(
@@ -1289,7 +1432,7 @@ async def _require_running_llm_or_restore() -> str:
             return runtime.active_model_id
         settings = db.get_settings()
         if settings["smartModality"] and _last_evicted_llm_id:
-            discovered = discover_gguf_models(settings["downloadDir"])
+            discovered = _all_llm_models(settings["downloadDir"])
             target = next((m for m in discovered if m["id"] == _last_evicted_llm_id), None)
             if target:
                 saved_ctx = db.get_model_ctx(target["id"])
