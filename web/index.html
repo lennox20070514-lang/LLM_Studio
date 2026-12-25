@@ -239,13 +239,38 @@
               <button class="seg-btn" data-chat-mode="video">视频</button>
               <button class="seg-btn" data-chat-mode="audio">语音</button>
             </div>
-            <div class="studio-head-right">
-              <div class="studio-model-pill">
-                <span class="pulse-dot" id="chat-status-dot"></span>
-                <span class="studio-model-name" id="chat-model-name">未运行模型</span>
+            <div class="studio-head-right-col">
+              <div class="studio-head-right">
+                <div class="studio-model-wrap" id="studio-model-wrap">
+                  <button class="studio-model-btn" id="btn-studio-model" aria-expanded="false">
+                    <span class="pulse-dot sq-dot" id="chat-status-dot"></span>
+                    <span class="studio-model-name" id="chat-model-name">未运行</span>
+                    <svg class="studio-model-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="studio-model-popover hidden" id="studio-model-popover">
+                    <div class="studio-model-list" id="studio-model-list"></div>
+                  </div>
+                </div>
+                <span class="badge mono hidden" id="chat-tps-chip"></span>
+                <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
               </div>
-              <span class="badge mono hidden" id="chat-tps-chip"></span>
-              <button class="btn-ghost btn-xs" id="btn-chat-clear">清空</button>
+
+              <div class="studio-params-bar hidden" id="studio-params-bar">
+                <div class="composer-strength-wrap hidden" id="composer-strength-wrap">
+                  <span class="muted-text">重绘</span>
+                  <input type="range" id="input-img-strength" class="studio-range" min="0.25" max="0.95" step="0.05" value="0.72" />
+                  <span class="mono muted-text" id="img-strength-val">0.72</span>
+                </div>
+                <div class="segmented chat-size-seg hidden" id="chat-size-seg">
+                  <button class="seg-btn" data-img-size="512x512">512</button>
+                  <button class="seg-btn" data-img-size="768x768">768</button>
+                  <button class="seg-btn active" data-img-size="1024x1024">1024</button>
+                </div>
+                <div class="segmented chat-size-seg hidden" id="chat-vid-seg">
+                  <button class="seg-btn active" data-vid-frames="17">17帧 · 快速</button>
+                  <button class="seg-btn" data-vid-frames="33">33帧 · 2秒</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -256,7 +281,7 @@
             <div class="card studio-composer-card" id="studio-composer-card">
               <div class="composer-attachments hidden" id="composer-attachments"></div>
 
-              <textarea id="chat-input" class="studio-textarea" rows="1" placeholder="输入消息…（支持拖拽或添加代码/文档附件）"></textarea>
+              <textarea id="chat-input" class="studio-textarea" rows="1" placeholder="输入消息…"></textarea>
 
               <div class="composer-footer">
                 <div class="composer-footer-left">
@@ -265,23 +290,6 @@
                     <span id="composer-attach-label">附件</span>
                   </button>
                   <input type="file" id="input-composer-file" class="hidden" />
-
-                  <div class="segmented chat-size-seg hidden" id="chat-size-seg">
-                    <button class="seg-btn" data-img-size="512x512">512</button>
-                    <button class="seg-btn" data-img-size="768x768">768</button>
-                    <button class="seg-btn active" data-img-size="1024x1024">1024</button>
-                  </div>
-
-                  <div class="composer-strength-wrap hidden" id="composer-strength-wrap">
-                    <span class="muted-text">重绘</span>
-                    <input type="range" id="input-img-strength" class="studio-range" min="0.25" max="0.95" step="0.05" value="0.72" />
-                    <span class="mono muted-text" id="img-strength-val">0.72</span>
-                  </div>
-
-                  <div class="segmented chat-size-seg hidden" id="chat-vid-seg">
-                    <button class="seg-btn active" data-vid-frames="17">17帧 · 快速</button>
-                    <button class="seg-btn" data-vid-frames="33">33帧 · 2秒</button>
-                  </div>
                 </div>
 
                 <button class="btn-primary btn-xs studio-send-btn" id="btn-chat-send">发送</button>
@@ -301,7 +309,7 @@
             <!-- TTS Studio -->
             <div class="voice-subpane" id="voice-tts-pane">
               <div class="card voice-editor-card">
-                <textarea id="voice-tts-input" class="voice-textarea" rows="5" placeholder="输入或粘贴需要合成朗读的文本…"></textarea>
+                <textarea id="voice-tts-input" class="voice-textarea" rows="5" placeholder="输入文本…"></textarea>
                 <div class="voice-controls-bar">
                   <div class="voice-controls-left">
                     <div class="voice-picker-wrap" id="voice-picker-wrap">
@@ -340,7 +348,7 @@
                 <div class="voice-dropzone-icon">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
                 </div>
-                <div class="voice-dropzone-title" id="voice-drop-hint">拖拽音频文件至此，或直接录音识别</div>
+                <div class="voice-dropzone-title" id="voice-drop-hint">拖拽音频文件或点击录音</div>
                 <div class="voice-dropzone-actions">
                   <button class="btn-primary btn-xs" id="btn-voice-record">开始录音</button>
                   <button class="btn-secondary btn-xs" id="btn-audio-upload">选择音频文件</button>

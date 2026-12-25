@@ -28,6 +28,7 @@ let searchSeq = 0;
 let isPingingMirrors = false;
 let isCheckingUpdate = false;
 let dlPopoverOpen = false;
+let studioModelMenuOpen = false;
 let themeDrawerOpen = false;
 let chatMode = 'text';
 let chatImgSize = '1024x1024';
@@ -1316,10 +1317,10 @@ function renderVoiceControls() {
   if (upBtn) upBtn.disabled = chatStreaming || isRecording || !asr;
   if (dropHint) {
     dropHint.textContent = isRecording
-      ? '正在录音… 点击「停止并识别」即刻转文字'
+      ? '正在录音…'
       : asr
-      ? '拖拽音频文件至此（WAV / MP3 / M4A），或直接点击麦克风录音'
-      : '请先在「模型 → 语音」页下载语音识别（ASR）模型（如 SenseVoice / Paraformer）';
+      ? '拖拽音频文件或点击录音'
+      : '未下载语音识别模型';
   }
 }
 
@@ -1328,11 +1329,7 @@ function renderVoiceResults() {
   if (ttsBox) {
     const tts = getEffectiveTtsModel();
     if (!voiceTtsEntries.length) {
-      ttsBox.innerHTML = `<div class="chat-empty">${
-        tts
-          ? '输入文字、选好音色与语速，点击「生成语音」即可试听并下载 WAV'
-          : '请先在「模型 → 语音」页下载语音合成（TTS）模型（如 Kokoro / MeloTTS）'
-      }</div>`;
+      ttsBox.innerHTML = tts ? '' : '<div class="chat-empty">未下载语音合成模型</div>';
     } else {
       ttsBox.innerHTML = voiceTtsEntries
         .map((e) => {
@@ -1444,7 +1441,6 @@ function renderComposerAttachments() {
       <div class="attach-thumb-chip">
         <img src="${imageRefDataUrl}" alt="" />
         <span class="attach-chip-name">${escapeHtml(imageRefName || '参考图')}</span>
-        <span class="badge">${isRefMode ? '参考图模式' : '图生图'}</span>
         <button class="attach-remove-btn" data-clear-img-ref="1" aria-label="移除参考图">×</button>
       </div>
     `;
@@ -1452,7 +1448,6 @@ function renderComposerAttachments() {
   }
 
   if (chatMode === 'video') {
-    const vidModel = getEffectiveVideoModel();
     if (attachBtnLabel) attachBtnLabel.textContent = '首帧图';
     if (fileInp) {
       fileInp.accept = 'image/*';
@@ -1465,12 +1460,10 @@ function renderComposerAttachments() {
       return;
     }
     bar.classList.remove('hidden');
-    const tag = vidModel && !vidModel.supportsI2V ? '当前模型偏文生视频' : '首帧图生视频';
     bar.innerHTML = `
       <div class="attach-thumb-chip">
         <img src="${videoInitDataUrl}" alt="" />
         <span class="attach-chip-name">${escapeHtml(videoInitName || '首帧图')}</span>
-        <span class="badge">${tag}</span>
         <button class="attach-remove-btn" data-clear-vid-ref="1" aria-label="移除首帧图">×</button>
       </div>
     `;
@@ -1481,6 +1474,69 @@ function renderComposerAttachments() {
   strengthWrap?.classList.add('hidden');
 }
 
+function getStudioCategory() {
+  return chatMode === 'text' ? 'llm' : chatMode;
+}
+
+function renderStudioModelPopover() {
+  const btn = $('#btn-studio-model');
+  const pop = $('#studio-model-popover');
+  const list = $('#studio-model-list');
+  if (!btn || !pop || !list) return;
+
+  btn.classList.toggle('open', studioModelMenuOpen);
+  btn.setAttribute('aria-expanded', String(studioModelMenuOpen));
+  pop.classList.toggle('hidden', !studioModelMenuOpen);
+  if (!studioModelMenuOpen || !snap) return;
+
+  const curCat = getStudioCategory();
+  const catOrder = [curCat, ...['llm', 'image', 'video', 'audio'].filter((c) => c !== curCat)];
+  const allLocal = snap.models || [];
+  if (!allLocal.length) {
+    list.innerHTML = `
+      <div class="studio-model-empty">
+        <span>本地暂无模型</span>
+        <button class="btn-primary btn-xs" data-studio-add-cat="${curCat}">添加</button>
+      </div>
+    `;
+    return;
+  }
+
+  const sections = [];
+  catOrder.forEach((cat) => {
+    const group = allLocal.filter((m) => m.category === cat);
+    if (!group.length) return;
+    sections.push(`<div class="studio-model-group-lbl">${CATEGORY_LABEL[cat]}</div>`);
+    group.forEach((m) => {
+      const isRunning = snap.runningModelIds.includes(m.id) && !busyModelId;
+      const isLoading = busyModelId === m.id;
+      const dotCls = isLoading ? 'loading' : isRunning ? 'running' : '';
+      const effectiveCtx =
+        m.category === 'llm' ? (isRunning ? snap.activeConfig.ctxSize : m.ctxSize || m.defaultCtx) : null;
+      const vram = estimateModelVram(m, effectiveCtx);
+      const sub = m.subkind ? `${m.subkind.toUpperCase()} · ` : '';
+      sections.push(`
+        <div class="studio-model-row">
+          <div class="studio-model-row-info">
+            <div class="studio-model-row-title">
+              <span class="pulse-dot sq-dot ${dotCls}"></span>
+              <span title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
+            </div>
+            <div class="studio-model-row-meta mono">${sub}${vram.toFixed(1)} GB</div>
+          </div>
+          ${
+            isRunning
+              ? `<button class="btn-subtle btn-xs" data-studio-model-act="stop" data-id="${m.id}">停用</button>`
+              : `<button class="btn-primary btn-xs" data-studio-model-act="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
+          }
+        </div>
+      `);
+    });
+  });
+
+  list.innerHTML = sections.join('');
+}
+
 function renderChatHeader() {
   const activeLlm = snap ? getRunningModels('llm')[0] : null;
   const activeImg = snap ? getRunningModels('image')[0] : null;
@@ -1488,7 +1544,6 @@ function renderChatHeader() {
   const activeAuds = snap ? getRunningModels('audio') : [];
   const installedImgs = snap ? snap.models.filter((m) => m.category === 'image') : [];
   const installedVids = snap ? snap.models.filter((m) => m.category === 'video') : [];
-  const installedAuds = snap ? snap.models.filter((m) => m.category === 'audio') : [];
 
   const dot = $('#chat-status-dot');
   const nameEl = $('#chat-model-name');
@@ -1508,37 +1563,33 @@ function renderChatHeader() {
   $('#studio-audio-pane')?.classList.toggle('hidden', chatMode !== 'audio');
   $('#chat-size-seg')?.classList.toggle('hidden', chatMode !== 'image');
   $('#chat-vid-seg')?.classList.toggle('hidden', chatMode !== 'video');
+  $('#studio-params-bar')?.classList.toggle('hidden', chatMode !== 'image' && chatMode !== 'video');
 
   const inp = $('#chat-input');
   if (inp) {
     inp.placeholder =
-      chatMode === 'image'
-        ? '输入画面描述…（可点击「参考图」、拖拽或 Ctrl+V 粘贴参考图）'
-        : chatMode === 'video'
-        ? '输入视频画面与动作描述…（Wan 2.2 TI2V 支持附加首帧参考图）'
-        : '输入消息…（支持点击「附件」或拖拽代码/文档进行轻量问答）';
+      chatMode === 'image' || chatMode === 'video' ? '输入画面描述…' : '输入消息…';
   }
 
   if (dot && nameEl) {
-    dot.className = 'pulse-dot';
-    if (chatMode === 'image') {
+    dot.className = 'pulse-dot sq-dot';
+    if (busyModelId) {
+      dot.classList.add('loading');
+      nameEl.textContent = '加载中…';
+    } else if (chatMode === 'image') {
       if (activeImg) {
         dot.classList.add('running');
         nameEl.textContent = activeImg.name;
-      } else if (installedImgs.length) {
-        nameEl.textContent = `${installedImgs[0].name}（按需加载）`;
       } else {
-        nameEl.textContent = '未下载图像模型';
+        nameEl.textContent = installedImgs.length ? '选择图像模型' : '未下载模型';
       }
       tpsEl?.classList.add('hidden');
     } else if (chatMode === 'video') {
       if (activeVid) {
         dot.classList.add('running');
         nameEl.textContent = activeVid.name;
-      } else if (installedVids.length) {
-        nameEl.textContent = `${installedVids[0].name}（按需加载）`;
       } else {
-        nameEl.textContent = '未下载视频模型';
+        nameEl.textContent = installedVids.length ? '选择视频模型' : '未下载模型';
       }
       tpsEl?.classList.add('hidden');
     } else if (chatMode === 'audio') {
@@ -1546,12 +1597,8 @@ function renderChatHeader() {
       if (activeAuds.length) {
         dot.classList.add('running');
         nameEl.textContent = activeAuds.map((a) => a.name).join(' + ');
-      } else if (targetAud) {
-        nameEl.textContent = `${targetAud.name}（按需调用）`;
-      } else if (installedAuds.length) {
-        nameEl.textContent = `${installedAuds[0].name}（按需调用）`;
       } else {
-        nameEl.textContent = '未下载语音模型';
+        nameEl.textContent = targetAud ? '选择语音模型' : '未下载模型';
       }
       tpsEl?.classList.add('hidden');
     } else {
@@ -1559,7 +1606,8 @@ function renderChatHeader() {
         dot.classList.add('running');
         nameEl.textContent = activeLlm.name;
       } else {
-        nameEl.textContent = '未运行语言模型';
+        const hasLlm = snap && snap.models.some((m) => m.category === 'llm');
+        nameEl.textContent = hasLlm ? '选择语言模型' : '未下载模型';
       }
       if (tpsEl) {
         if (chatLastTps && chatLastTps > 0) {
@@ -1587,6 +1635,7 @@ function renderChatHeader() {
   }
 
   renderComposerAttachments();
+  renderStudioModelPopover();
   if (chatMode === 'audio') {
     renderVoiceControls();
   }
@@ -1605,11 +1654,7 @@ function renderChatMessages() {
   if (chatMode === 'image') {
     const installedImgs = snap ? snap.models.filter((m) => m.category === 'image') : [];
     if (!chatImageEntries.length) {
-      box.innerHTML = `<div class="chat-empty">${
-        installedImgs.length
-          ? '输入提示词直接生图；也可拖入、粘贴或点击「参考图」进行图生图 / 角色编辑（FLUX.1 Kontext 与 FLUX.2 Klein 原生支持参考图编辑）'
-          : '请先在「模型 → 图像」页点击 + 下载一键生图模型包'
-      }</div>`;
+      box.innerHTML = installedImgs.length ? '' : '<div class="chat-empty">未下载图像模型</div>';
       return;
     }
     box.innerHTML = chatImageEntries
@@ -1650,11 +1695,7 @@ function renderChatMessages() {
   if (chatMode === 'video') {
     const installedVids = snap ? snap.models.filter((m) => m.category === 'video') : [];
     if (!chatVideoEntries.length) {
-      box.innerHTML = `<div class="chat-empty">${
-        installedVids.length
-          ? '输入画面描述生成短视频；使用 Wan 2.2 TI2V 5B 时还可附加首帧参考图实现图生视频'
-          : '请先在「模型 → 视频」页点击 + 下载一键视频包'
-      }</div>`;
+      box.innerHTML = installedVids.length ? '' : '<div class="chat-empty">未下载视频模型</div>';
       return;
     }
     box.innerHTML = chatVideoEntries
@@ -1694,11 +1735,7 @@ function renderChatMessages() {
 
   const activeLlm = snap ? getRunningModels('llm')[0] : null;
   if (!chatMessages.length) {
-    box.innerHTML = `<div class="chat-empty">${
-      activeLlm
-        ? '直接输入对话，或拖入 / 添加本地代码、Markdown、JSON 等文档作为上下文'
-        : '请先在「模型」页启用一个语言模型'
-    }</div>`;
+    box.innerHTML = activeLlm ? '' : '<div class="chat-empty">未启用语言模型</div>';
     return;
   }
 
@@ -2703,6 +2740,10 @@ function bindEvents() {
       dlPopoverOpen = false;
       renderDownloadManager();
     }
+    if (studioModelMenuOpen && !e.target.closest('#studio-model-wrap')) {
+      studioModelMenuOpen = false;
+      renderStudioModelPopover();
+    }
   });
 
   $('#btn-dl-clear').addEventListener('click', async () => {
@@ -2749,10 +2790,30 @@ function bindEvents() {
   });
 
   // Full-Page Studio View events (Chat / Image / Video / Voice)
+  $('#btn-studio-model')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    studioModelMenuOpen = !studioModelMenuOpen;
+    renderStudioModelPopover();
+  });
+  $('#studio-model-list')?.addEventListener('click', async (e) => {
+    const addBtn = e.target.closest('[data-studio-add-cat]');
+    if (addBtn) {
+      studioModelMenuOpen = false;
+      renderStudioModelPopover();
+      openAddModal(addBtn.dataset.studioAddCat);
+      return;
+    }
+    const actBtn = e.target.closest('[data-studio-model-act]');
+    if (!actBtn) return;
+    await handleModelAction(actBtn.dataset.studioModelAct, actBtn.dataset.id);
+    renderStudioModelPopover();
+  });
+
   $$('#chat-mode-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (chatStreaming || isRecording) return;
       chatMode = btn.dataset.chatMode;
+      studioModelMenuOpen = false;
       renderStudioView();
     });
   });
