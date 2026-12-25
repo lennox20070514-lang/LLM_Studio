@@ -1490,24 +1490,19 @@ function renderStudioModelPopover() {
   if (!studioModelMenuOpen || !snap) return;
 
   const curCat = getStudioCategory();
-  const catOrder = [curCat, ...['llm', 'image', 'video', 'audio'].filter((c) => c !== curCat)];
-  const allLocal = snap.models || [];
-  if (!allLocal.length) {
+  const items = (snap.models || []).filter((m) => m.category === curCat);
+  if (!items.length) {
     list.innerHTML = `
       <div class="studio-model-empty">
-        <span>本地暂无模型</span>
+        <span>暂无${CATEGORY_LABEL[curCat]}模型</span>
         <button class="btn-primary btn-xs" data-studio-add-cat="${curCat}">添加</button>
       </div>
     `;
     return;
   }
 
-  const sections = [];
-  catOrder.forEach((cat) => {
-    const group = allLocal.filter((m) => m.category === cat);
-    if (!group.length) return;
-    sections.push(`<div class="studio-model-group-lbl">${CATEGORY_LABEL[cat]}</div>`);
-    group.forEach((m) => {
+  list.innerHTML = items
+    .map((m) => {
       const isRunning = snap.runningModelIds.includes(m.id) && !busyModelId;
       const isLoading = busyModelId === m.id;
       const dotCls = isLoading ? 'loading' : isRunning ? 'running' : '';
@@ -1515,7 +1510,7 @@ function renderStudioModelPopover() {
         m.category === 'llm' ? (isRunning ? snap.activeConfig.ctxSize : m.ctxSize || m.defaultCtx) : null;
       const vram = estimateModelVram(m, effectiveCtx);
       const sub = m.subkind ? `${m.subkind.toUpperCase()} · ` : '';
-      sections.push(`
+      return `
         <div class="studio-model-row">
           <div class="studio-model-row-info">
             <div class="studio-model-row-title">
@@ -1530,11 +1525,9 @@ function renderStudioModelPopover() {
               : `<button class="btn-primary btn-xs" data-studio-model-act="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
           }
         </div>
-      `);
-    });
-  });
-
-  list.innerHTML = sections.join('');
+      `;
+    })
+    .join('');
 }
 
 function renderChatHeader() {

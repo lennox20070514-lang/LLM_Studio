@@ -2589,6 +2589,7 @@ button:disabled {
   color: var(--text-primary);
   font-family: inherit;
   cursor: pointer;
+  outline: none;
   max-width: 280px;
   transition: border-color 0.14s ease, background 0.14s ease;
 }
@@ -2641,19 +2642,12 @@ button:disabled {
 }
 
 .studio-model-list {
-  max-height: 360px;
+  max-height: 320px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-}
-
-.studio-model-group-lbl {
-  padding: 6px 12px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  background: var(--bg-page);
-  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 .studio-model-row {
