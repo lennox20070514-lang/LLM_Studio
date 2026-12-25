@@ -3477,9 +3477,12 @@ function bindEvents() {
   });
 }
 
+let telemetryInFlight = false;
+
 function startTelemetryLoop() {
   setInterval(async () => {
-    if (document.hidden || busyModelId) return;
+    if (document.hidden || busyModelId || telemetryInFlight || !snap) return;
+    telemetryInFlight = true;
     try {
       const t = await api.getTelemetry();
       const prevRun = JSON.stringify(snap.runningModelIds);
@@ -3536,6 +3539,8 @@ function startTelemetryLoop() {
       }
     } catch {
       // ignore transient errors
+    } finally {
+      telemetryInFlight = false;
     }
   }, 2000);
 }
@@ -3571,11 +3576,26 @@ async function init() {
     applyThemeState({ mode: 'light', palette: 'ice' });
   }
   initNativeWindowControls();
-  snap = await api.getSnapshot();
+  bindEvents();
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      snap = await api.getSnapshot();
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  if (!snap) {
+    showToast(`本地服务连接异常：${lastErr?.message || '请稍候重试'}`);
+    return;
+  }
   if (snap.theme) {
     applyThemeState(snap.theme);
   }
-  bindEvents();
   renderAll();
   startTelemetryLoop();
 }

@@ -35,7 +35,7 @@ BACKEND_LABELS = {
 
 
 def detect_recommended_backend(gpu_name: str, driver_str: str) -> dict[str, str]:
-    """Recommend optimal llama.cpp Windows x64 backend based on detected GPU & CUDA driver."""
+    """Recommend optimal llama.cpp Windows x64 backend based on detected GPU & CUDA/driver version."""
     low_gpu = (gpu_name or "").lower()
     if "nvidia" in low_gpu or "rtx" in low_gpu or "gtx" in low_gpu:
         m = re.search(r"CUDA\s+(\d+)\.(\d+)", driver_str or "", flags=re.IGNORECASE)
@@ -44,6 +44,14 @@ def detect_recommended_backend(gpu_name: str, driver_str: str) -> dict[str, str]
             if major >= 13:
                 return {"backend": "cuda-13.5", "label": "CUDA 13.5"}
             if major == 12 and minor >= 4:
+                return {"backend": "cuda-12.4", "label": "CUDA 12.4"}
+        # Fallback to NVIDIA driver major version before async CUDA probe completes
+        dm = re.search(r"\b(\d{3})\.\d+", driver_str or "")
+        if dm:
+            drv_major = int(dm.group(1))
+            if drv_major >= 580:
+                return {"backend": "cuda-13.5", "label": "CUDA 13.5"}
+            if drv_major >= 550:
                 return {"backend": "cuda-12.4", "label": "CUDA 12.4"}
         return {"backend": "vulkan", "label": "Vulkan"}
     if any(k in low_gpu for k in ("radeon", "amd", "intel", "arc")):

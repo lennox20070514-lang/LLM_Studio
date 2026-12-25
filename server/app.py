@@ -13,7 +13,7 @@ import os
 import shutil
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -36,7 +36,7 @@ from server.downloader import (
     probe_mirrors_async,
     search_models_paginated,
 )
-from server.hardware import get_gpu_live, get_hardware_snapshot
+from server.hardware import get_gpu_live, get_hardware_snapshot, warm_hardware_cache_async
 from server.local_importer import (
     FORMAT_HINTS,
     is_imported_model_valid,
@@ -49,6 +49,21 @@ from server.paths import (
     IMAGES_OUT_DIR,
     VIDEOS_OUT_DIR,
     WEB_DIR,
+)
+from server.protocols import (
+    _safe_json_obj,
+    gemini_model_info,
+    gemini_models_list,
+    gemini_request_to_openai,
+    normalize_provider_path,
+    ollama_chat_to_openai,
+    ollama_generate_to_openai,
+    ollama_ps_payload,
+    ollama_show_payload,
+    ollama_tags_payload,
+    openai_chunk_to_gemini,
+    openai_response_to_gemini,
+    openai_response_to_ollama,
 )
 from server.runtime import INTERNAL_BASE, LlamaRuntime, discover_gguf_models
 from server.runtime_installer import RuntimeInstaller
@@ -99,6 +114,7 @@ def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    warm_hardware_cache_async()
     probe_mirrors_async()
     updater.check_async()
     yield
@@ -120,36 +136,16 @@ app.add_middleware(
 
 @app.middleware("http")
 async def normalize_and_log(request: Request, call_next):
-    # Collapse repeated slashes & normalize doubled /v1/v1/... or omitted /v1 prefixes
-    path = request.scope.get("path", "")
-    while "//" in path:
-        path = path.replace("//", "/")
-    while path.startswith("/v1/v1/"):
-        path = path[3:]
-    bare_v1_prefixes = (
-        "/messages",
-        "/chat/completions",
-        "/completions",
-        "/responses",
-        "/embeddings",
-        "/images/generations",
-        "/videos/generations",
-        "/audio/speech",
-        "/audio/transcriptions",
-        "/models",
-        "/event_logging/",
-        "/api/hello",
-    )
-    if any(path == p or path.startswith(p + "/") for p in bare_v1_prefixes):
-        if not path.startswith("/api/"):
-            path = "/v1" + path
+    # Normalize provider-specific prefixes (Azure, DashScope, Zhipu, Volcengine, Anthropic, doubled /v1/v1)
+    path = normalize_provider_path(request.scope.get("path", ""))
     request.scope["path"] = path
 
     t0 = time.perf_counter()
     resp = await call_next(request)
     final_path = request.scope.get("path", "")
-    if final_path.startswith("/v1/"):
-        _log_gateway(request.method, final_path, resp.status_code, (time.perf_counter() - t0) * 1000.0)
+    if final_path.startswith(("/v1/", "/v1beta/", "/api/chat", "/api/generate", "/api/embed")):
+        if final_path != "/api/chat/stream":
+            _log_gateway(request.method, final_path, resp.status_code, (time.perf_counter() - t0) * 1000.0)
     return resp
 
 
@@ -441,6 +437,7 @@ def api_telemetry():
     audio_status = audio_installer.get_status()
     upd_status = updater.get_status()
     return {
+        "app": APP_NAME,
         "vramUsedGb": hw["vramUsedGb"],
         "vramTotalGb": hw["vramTotalGb"],
         "runningModelIds": (
@@ -1599,9 +1596,50 @@ def _sanitize_payload(body: dict[str, Any], protocol: str, thinking_default: boo
         else:
             body["messages"] = other_msgs
 
+        # OpenAI o1/o3/GPT-5 SDK max_completion_tokens compatibility
+        if "max_completion_tokens" in body:
+            mct = body.pop("max_completion_tokens")
+            if mct is not None and "max_tokens" not in body:
+                body["max_tokens"] = mct
+
         ctk = body.get("chat_template_kwargs")
         if not isinstance(ctk, dict):
             ctk = {}
+
+        # Unwrap nested extra_body if client forwarded it verbatim
+        extra = body.pop("extra_body", None)
+        if isinstance(extra, dict):
+            if "enable_thinking" in extra:
+                ctk["enable_thinking"] = bool(extra["enable_thinking"])
+            if isinstance(extra.get("chat_template_kwargs"), dict):
+                ctk.update(extra["chat_template_kwargs"])
+
+        # Alibaba DashScope / Qwen / DeepSeek top-level enable_thinking
+        if "enable_thinking" in body:
+            ctk["enable_thinking"] = bool(body.pop("enable_thinking"))
+
+        # Zhipu GLM / Volcengine Doubao / Anthropic-style thinking dict on chat/completions
+        raw_thinking = body.pop("thinking", None)
+        if isinstance(raw_thinking, dict):
+            t_type = str(raw_thinking.get("type") or "").lower()
+            if t_type == "disabled":
+                ctk["enable_thinking"] = False
+            elif t_type == "enabled":
+                ctk["enable_thinking"] = True
+            elif t_type in ("auto", "adaptive"):
+                ctk.setdefault("enable_thinking", thinking_default)
+        elif isinstance(raw_thinking, bool):
+            ctk["enable_thinking"] = raw_thinking
+
+        # OpenAI / xAI / DeepSeek reasoning_effort compatibility
+        raw_effort = body.get("reasoning_effort")
+        if isinstance(raw_effort, str) and "enable_thinking" not in ctk:
+            eff = raw_effort.lower()
+            if eff in ("none", "off", "false", "0"):
+                ctk["enable_thinking"] = False
+            elif eff in ("minimal", "low", "medium", "high", "xhigh"):
+                ctk["enable_thinking"] = True
+
         ctk.setdefault("enable_thinking", thinking_default)
         body["chat_template_kwargs"] = ctk
 
@@ -1954,6 +1992,389 @@ async def claude_code_hello():
 @app.post("/v1/event_logging/batch")
 async def claude_code_telemetry_noop():
     return {"ok": True}
+
+
+# ---------------- Google Gemini API Compatibility (/v1beta/models/*) ----------------
+
+
+def _authenticate_optional_local(request: Request) -> dict[str, Any] | None:
+    """Allow keyless loopback requests for local-first protocols (Ollama), while validating keys whenever supplied."""
+    token = _extract_api_key(request)
+    if token:
+        return _authenticate_v1(request)
+    host = request.client.host if request.client else ""
+    if host in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return None
+    return _authenticate_v1(request)
+
+
+@app.get("/v1beta/models")
+def gemini_list_models(request: Request):
+    if _extract_api_key(request):
+        _authenticate_v1(request)
+    settings = db.get_settings()
+    ctx = runtime.active_ctx_size if runtime.get_running_ids() else settings["ctxSize"]
+    return gemini_models_list(ctx)
+
+
+@app.get("/v1beta/models/{model_id:path}")
+def gemini_get_model(model_id: str, request: Request):
+    if _extract_api_key(request):
+        _authenticate_v1(request)
+    settings = db.get_settings()
+    ctx = runtime.active_ctx_size if runtime.get_running_ids() else settings["ctxSize"]
+    return gemini_model_info(model_id, ctx)
+
+
+async def _handle_gemini_action(model_and_action: str, request: Request) -> Any:
+    if ":" not in model_and_action:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"code": 404, "message": "Unsupported Gemini model endpoint", "status": "NOT_FOUND"}},
+        )
+    req_model, action = model_and_action.rsplit(":", 1)
+    key_info = _authenticate_v1(request)
+    active_id = await _require_running_llm_or_restore()
+    body = await request.json()
+    settings = db.get_settings()
+
+    if action == "countTokens":
+        oai_payload = gemini_request_to_openai(body, active_id, False, stream=False)
+        approx_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in oai_payload.get("messages") or [])
+        return {"totalTokens": max(1, approx_chars // 3)}
+
+    if action == "embedContent":
+        content = body.get("content") or {}
+        parts = content.get("parts") or []
+        txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+        async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+            upstream = await client.post(
+                f"{INTERNAL_BASE}/v1/embeddings",
+                json={"model": active_id, "input": txt},
+            )
+        if upstream.status_code != 200:
+            return JSONResponse(status_code=upstream.status_code, content={"error": {"message": upstream.text}})
+        emb_data = upstream.json()
+        vec = ((emb_data.get("data") or [{}])[0]).get("embedding") or []
+        return {"embedding": {"values": vec}}
+
+    if action not in ("generateContent", "streamGenerateContent"):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"code": 400, "message": f"Unsupported action: {action}", "status": "INVALID_ARGUMENT"}},
+        )
+
+    is_stream = action == "streamGenerateContent"
+    oai_body = gemini_request_to_openai(body, active_id, settings["thinking"], stream=is_stream)
+    t0 = time.perf_counter()
+
+    if not is_stream:
+        async with httpx.AsyncClient(timeout=300.0, trust_env=False) as client:
+            upstream = await client.post(f"{INTERNAL_BASE}/v1/chat/completions", json=oai_body)
+        elapsed_s = time.perf_counter() - t0
+        if upstream.status_code != 200:
+            return JSONResponse(status_code=upstream.status_code, content={"error": {"message": upstream.text}})
+        data = upstream.json()
+        try:
+            inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(data, elapsed_s, elapsed_s * 1000.0)
+            if inp + ca + outp > 0:
+                db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
+        except Exception:
+            pass
+        return JSONResponse(content=openai_response_to_gemini(data, req_model or "local"))
+
+    alt_sse = (request.query_params.get("alt") or "").lower() == "sse"
+    client = httpx.AsyncClient(timeout=None, trust_env=False)
+    up_req = client.build_request("POST", f"{INTERNAL_BASE}/v1/chat/completions", json=oai_body)
+    upstream = await client.send(up_req, stream=True)
+    if upstream.status_code != 200:
+        err_bytes = await upstream.aread()
+        await upstream.aclose()
+        await client.aclose()
+        return JSONResponse(
+            status_code=upstream.status_code,
+            content={"error": {"message": err_bytes.decode("utf-8", errors="replace")}},
+        )
+
+    async def gemini_stream():
+        first_ms: float | None = None
+        acc_usage: dict[str, Any] = {}
+        acc_timings: dict[str, Any] = {}
+        tc_buf: dict[int, dict[str, str]] = {}
+        emitted_any = False
+        try:
+            if not alt_sse:
+                yield b"["
+            async for line in upstream.aiter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                if first_ms is None:
+                    first_ms = (time.perf_counter() - t0) * 1000.0
+                try:
+                    parsed = json.loads(line[6:])
+                except Exception:
+                    continue
+                if isinstance(parsed.get("usage"), dict):
+                    acc_usage.update(parsed["usage"])
+                if isinstance(parsed.get("timings"), dict):
+                    acc_timings.update(parsed["timings"])
+                gem = openai_chunk_to_gemini(parsed, req_model or "local", tc_buf)
+                if gem is None:
+                    continue
+                payload = json.dumps(gem, ensure_ascii=False)
+                if alt_sse:
+                    yield f"data: {payload}\n\n".encode("utf-8")
+                else:
+                    prefix = ",\n" if emitted_any else ""
+                    yield f"{prefix}{payload}".encode("utf-8")
+                emitted_any = True
+            if not alt_sse:
+                yield b"]"
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+            elapsed_s = time.perf_counter() - t0
+            if acc_usage or acc_timings:
+                try:
+                    inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
+                        {"usage": acc_usage, "timings": acc_timings},
+                        elapsed_s,
+                        first_ms or elapsed_s * 1000.0,
+                    )
+                    if inp + ca + outp > 0:
+                        db.record_usage(active_id, key_info["id"], inp, ca, outp, gtps, ptps, ttft)
+                except Exception:
+                    pass
+
+    return StreamingResponse(
+        gemini_stream(),
+        media_type="text/event-stream" if alt_sse else "application/json",
+    )
+
+
+@app.post("/v1beta/models/{model_and_action:path}")
+async def gemini_v1beta_action(model_and_action: str, request: Request):
+    return await _handle_gemini_action(model_and_action, request)
+
+
+@app.post("/v1/models/{model_and_action:path}")
+async def gemini_v1_action(model_and_action: str, request: Request):
+    return await _handle_gemini_action(model_and_action, request)
+
+
+# ---------------- Ollama Native API Compatibility (/api/*) ----------------
+
+
+@app.get("/api/version")
+def ollama_version():
+    return {"version": f"{APP_VERSION}-llm-studio"}
+
+
+@app.get("/api/tags")
+def ollama_tags(request: Request):
+    _authenticate_optional_local(request)
+    settings = db.get_settings()
+    llms = _all_llm_models(settings["downloadDir"])
+    return ollama_tags_payload(llms)
+
+
+@app.get("/api/ps")
+def ollama_ps(request: Request):
+    _authenticate_optional_local(request)
+    settings = db.get_settings()
+    running = None
+    if runtime.is_alive() and runtime.active_model_id:
+        llms = _all_llm_models(settings["downloadDir"])
+        running = next((m for m in llms if m["id"] == runtime.active_model_id), None)
+    ctx = runtime.active_ctx_size if running else settings["ctxSize"]
+    return ollama_ps_payload(running, ctx)
+
+
+@app.post("/api/show")
+async def ollama_show(request: Request):
+    _authenticate_optional_local(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    settings = db.get_settings()
+    ctx = runtime.active_ctx_size if runtime.get_running_ids() else settings["ctxSize"]
+    name = str(body.get("model") or body.get("name") or runtime.active_model_name or "local")
+    return ollama_show_payload(name, ctx)
+
+
+async def _proxy_ollama_llm(request: Request, is_chat: bool) -> Any:
+    key_info = _authenticate_optional_local(request)
+    active_id = await _require_running_llm_or_restore()
+    body = await request.json()
+    settings = db.get_settings()
+    req_model = str(body.get("model") or "local")
+    oai_body = (
+        ollama_chat_to_openai(body, active_id, settings["thinking"])
+        if is_chat
+        else ollama_generate_to_openai(body, active_id, settings["thinking"])
+    )
+    is_stream = bool(oai_body.get("stream", True))
+    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
+
+    if not is_stream:
+        async with httpx.AsyncClient(timeout=300.0, trust_env=False) as client:
+            upstream = await client.post(f"{INTERNAL_BASE}/v1/chat/completions", json=oai_body)
+        elapsed_s = time.perf_counter() - t0
+        elapsed_ns = max(1, time.perf_counter_ns() - t0_ns)
+        if upstream.status_code != 200:
+            return JSONResponse(status_code=upstream.status_code, content={"error": upstream.text})
+        data = upstream.json()
+        try:
+            inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(data, elapsed_s, elapsed_s * 1000.0)
+            if inp + ca + outp > 0:
+                db.record_usage(active_id, key_info["id"] if key_info else None, inp, ca, outp, gtps, ptps, ttft)
+        except Exception:
+            pass
+        return JSONResponse(content=openai_response_to_ollama(data, req_model, is_chat, elapsed_ns))
+
+    client = httpx.AsyncClient(timeout=None, trust_env=False)
+    up_req = client.build_request("POST", f"{INTERNAL_BASE}/v1/chat/completions", json=oai_body)
+    upstream = await client.send(up_req, stream=True)
+    if upstream.status_code != 200:
+        err_bytes = await upstream.aread()
+        await upstream.aclose()
+        await client.aclose()
+        return JSONResponse(
+            status_code=upstream.status_code,
+            content={"error": err_bytes.decode("utf-8", errors="replace")},
+        )
+
+    async def ollama_ndjson_stream():
+        first_ms: float | None = None
+        acc_usage: dict[str, Any] = {}
+        acc_timings: dict[str, Any] = {}
+        tc_buf: dict[int, dict[str, str]] = {}
+        last_finish = "stop"
+        try:
+            async for line in upstream.aiter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                if first_ms is None:
+                    first_ms = (time.perf_counter() - t0) * 1000.0
+                try:
+                    parsed = json.loads(line[6:])
+                except Exception:
+                    continue
+                if isinstance(parsed.get("usage"), dict):
+                    acc_usage.update(parsed["usage"])
+                if isinstance(parsed.get("timings"), dict):
+                    acc_timings.update(parsed["timings"])
+                choices = parsed.get("choices") or []
+                if choices:
+                    ch = choices[0]
+                    delta = ch.get("delta") or {}
+                    if ch.get("finish_reason"):
+                        last_finish = str(ch["finish_reason"])
+                    for tc in delta.get("tool_calls") or []:
+                        tidx = int(tc.get("index") or 0)
+                        entry = tc_buf.setdefault(tidx, {"name": "", "arguments": ""})
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["arguments"] += str(fn["arguments"])
+                    content = delta.get("content") or ""
+                    thinking = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if content or thinking:
+                        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                        if is_chat:
+                            m_out: dict[str, Any] = {"role": "assistant", "content": content}
+                            if thinking:
+                                m_out["thinking"] = thinking
+                            chunk_obj = {"model": req_model, "created_at": now_iso, "message": m_out, "done": False}
+                        else:
+                            chunk_obj = {"model": req_model, "created_at": now_iso, "response": content, "done": False}
+                            if thinking:
+                                chunk_obj["thinking"] = thinking
+                        yield (json.dumps(chunk_obj, ensure_ascii=False) + "\n").encode("utf-8")
+
+            # Emit single final done=True NDJSON summary with real token counts & tool calls
+            elapsed_ns = max(1, time.perf_counter_ns() - t0_ns)
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            done_obj: dict[str, Any] = {
+                "model": req_model,
+                "created_at": now_iso,
+                "done": True,
+                "done_reason": last_finish,
+                "total_duration": elapsed_ns,
+                "load_duration": 0,
+                "prompt_eval_count": int(acc_usage.get("prompt_tokens") or 0),
+                "eval_count": int(acc_usage.get("completion_tokens") or acc_timings.get("predicted_n") or 0),
+                "eval_duration": elapsed_ns,
+            }
+            if is_chat:
+                m_done: dict[str, Any] = {"role": "assistant", "content": ""}
+                if tc_buf:
+                    m_done["tool_calls"] = [
+                        {
+                            "function": {
+                                "name": tc_buf[i]["name"],
+                                "arguments": _safe_json_obj(tc_buf[i]["arguments"]),
+                            }
+                        }
+                        for i in sorted(tc_buf)
+                    ]
+                done_obj["message"] = m_done
+            else:
+                done_obj["response"] = ""
+            yield (json.dumps(done_obj, ensure_ascii=False) + "\n").encode("utf-8")
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+            elapsed_s = time.perf_counter() - t0
+            if acc_usage or acc_timings:
+                try:
+                    inp, ca, outp, gtps, ptps, ttft = _extract_usage_any(
+                        {"usage": acc_usage, "timings": acc_timings},
+                        elapsed_s,
+                        first_ms or elapsed_s * 1000.0,
+                    )
+                    if inp + ca + outp > 0:
+                        db.record_usage(
+                            active_id, key_info["id"] if key_info else None, inp, ca, outp, gtps, ptps, ttft
+                        )
+                except Exception:
+                    pass
+
+    return StreamingResponse(ollama_ndjson_stream(), media_type="application/x-ndjson")
+
+
+@app.post("/api/chat")
+async def ollama_chat(request: Request):
+    return await _proxy_ollama_llm(request, is_chat=True)
+
+
+@app.post("/api/generate")
+async def ollama_generate(request: Request):
+    return await _proxy_ollama_llm(request, is_chat=False)
+
+
+@app.post("/api/embed")
+@app.post("/api/embeddings")
+async def ollama_embed(request: Request):
+    _authenticate_optional_local(request)
+    active_id = await _require_running_llm_or_restore()
+    body = await request.json()
+    inp = body.get("input") if "input" in body else body.get("prompt", "")
+    async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
+        upstream = await client.post(
+            f"{INTERNAL_BASE}/v1/embeddings",
+            json={"model": active_id, "input": inp},
+        )
+    if upstream.status_code != 200:
+        return JSONResponse(status_code=upstream.status_code, content={"error": upstream.text})
+    data = upstream.json()
+    vecs = [item.get("embedding", []) for item in (data.get("data") or [])]
+    if request.scope.get("path") == "/api/embeddings":
+        return {"embedding": vecs[0] if vecs else []}
+    return {"model": body.get("model") or "local", "embeddings": vecs}
 
 
 # ---------------- Static Web UI ----------------

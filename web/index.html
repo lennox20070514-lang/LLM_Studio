@@ -5,9 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LLM Studio · 本地 AI 工作站</title>
   <link rel="icon" type="image/png" href="./icon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('llm_studio_theme_v1');
+        var t = raw ? JSON.parse(raw) : { mode: localStorage.getItem('llm_station_theme') || 'light', palette: 'ice' };
+        if (t && t.mode) document.documentElement.setAttribute('data-theme', t.mode);
+        if (t && t.palette && t.palette !== 'ice' && t.palette !== 'custom') {
+          document.documentElement.setAttribute('data-palette', t.palette);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>

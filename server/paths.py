@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -40,4 +41,19 @@ LOGS_DIR: Path = DATA_DIR / "logs"
 GATEWAY_LOG: Path = LOGS_DIR / "gateway.log"
 LLAMA_LOG: Path = LOGS_DIR / "llama-server.log"
 SD_LOG: Path = LOGS_DIR / "sd-server.log"
-WEBVIEW_PROFILE: Path = DATA_DIR / "webview"
+
+
+def _resolve_webview_profile() -> Path:
+    """Keep volatile Chromium WebView2 cache in %LOCALAPPDATA% (outside OneDrive/Desktop sync & read-only dirs)."""
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        cand = Path(local_app) / "LLMStudio" / "webview"
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            return cand
+        except OSError:
+            pass
+    return DATA_DIR / "webview"
+
+
+WEBVIEW_PROFILE: Path = _resolve_webview_profile()

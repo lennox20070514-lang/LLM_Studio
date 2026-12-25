@@ -1,10 +1,23 @@
 // Real HTTP API adapter for LLM Station backend (same-origin on :8787)
 
-async function request(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options
-  });
+async function request(path, options = {}, timeoutMs = 15000) {
+  const ctrl = timeoutMs > 0 && !options.signal ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+      ...options
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('本地服务响应超时，请稍后重试');
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -34,14 +47,18 @@ export const api = {
   },
 
   getTelemetry() {
-    return request('/api/telemetry');
+    return request('/api/telemetry', {}, 4500);
   },
 
   startModel(modelId) {
-    return request('/api/models/start', {
-      method: 'POST',
-      body: JSON.stringify({ modelId })
-    });
+    return request(
+      '/api/models/start',
+      {
+        method: 'POST',
+        body: JSON.stringify({ modelId })
+      },
+      0
+    );
   },
 
   async stopModel(category = 'all', modelId = null) {
@@ -53,10 +70,14 @@ export const api = {
   },
 
   async updateContext(ctxSize) {
-    const res = await request('/api/models/context', {
-      method: 'POST',
-      body: JSON.stringify({ ctxSize })
-    });
+    const res = await request(
+      '/api/models/context',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ctxSize })
+      },
+      0
+    );
     return res.snapshot;
   },
 
@@ -77,7 +98,7 @@ export const api = {
   },
 
   runBenchmark() {
-    return request('/api/models/benchmark', { method: 'POST' });
+    return request('/api/models/benchmark', { method: 'POST' }, 0);
   },
 
   downloadModel(category, item) {
@@ -200,24 +221,36 @@ export const api = {
   },
 
   generateImage({ prompt, size, init_image = null, ref_images = null, strength = null }) {
-    return request('/api/images/generate', {
-      method: 'POST',
-      body: JSON.stringify({ prompt, size, init_image, ref_images, strength })
-    });
+    return request(
+      '/api/images/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt, size, init_image, ref_images, strength })
+      },
+      0
+    );
   },
 
   generateVideo({ prompt, video_frames, init_image = null }) {
-    return request('/api/videos/generate', {
-      method: 'POST',
-      body: JSON.stringify({ prompt, video_frames, init_image })
-    });
+    return request(
+      '/api/videos/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt, video_frames, init_image })
+      },
+      0
+    );
   },
 
   synthesizeSpeech({ text, sid = 0, speed = 1.0 }) {
-    return request('/api/audio/speech', {
-      method: 'POST',
-      body: JSON.stringify({ input: text, sid, speed })
-    });
+    return request(
+      '/api/audio/speech',
+      {
+        method: 'POST',
+        body: JSON.stringify({ input: text, sid, speed })
+      },
+      0
+    );
   },
 
   async transcribeAudio(file) {

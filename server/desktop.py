@@ -15,9 +15,47 @@ import httpx
 import uvicorn
 
 from server.app import GATEWAY_PORT, app, audio_runtime, db, register_window_activator, runtime, sd_runtime
+from server.hardware import warm_hardware_cache_async
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
 from server.tray_menu import ModernTrayMenu
 from server.version import APP_ID, APP_NAME
+
+
+def _configure_webview2_env(disable_gpu: bool = False) -> None:
+    """Hardening flags for Edge WebView2 across diverse Windows PCs.
+
+    - --no-proxy-server: prevents Clash/VPN/dead system proxies from hijacking 127.0.0.1:8787
+    - --disable-features=CalculateNativeWinOcclusion,... & --disable-renderer-backgrounding:
+      prevents WebView2 compositor from freezing solid white when restored from tray or sleep.
+    """
+    extra_flags = [
+        "--no-proxy-server",
+        "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
+        "--disable-renderer-backgrounding",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+    ]
+    if disable_gpu or os.environ.get("LLM_STUDIO_DISABLE_GPU") == "1":
+        extra_flags.append("--disable-gpu")
+    existing = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+    merged = existing.split() if existing else []
+    for fl in extra_flags:
+        if fl not in merged:
+            merged.append(fl)
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(merged)
+
+
+def _acquire_single_instance_mutex() -> tuple[int | None, bool]:
+    """Ensure only one desktop GUI host touches the WebView2 profile at a time."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        handle = kernel32.CreateMutexW(None, False, "Local\\LLM_Studio_SingleInstance_v1")
+        err = ctypes.get_last_error()
+        return int(handle) if handle else None, err == 183  # ERROR_ALREADY_EXISTS
+    except Exception:
+        return None, False
 
 _STARTUP_BG_MAP: dict[tuple[str, str], str] = {
     ("light", "ice"): "#F3F7FC",
@@ -152,7 +190,10 @@ def _is_server_up() -> bool:
             timeout=1.0,
             trust_env=False,
         )
-        return r.status_code == 200
+        if r.status_code != 200:
+            return False
+        data = r.json()
+        return isinstance(data, dict) and "vramUsedGb" in data
     except Exception:
         return False
 
@@ -209,9 +250,20 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     _set_app_user_model_id()
-    if _wake_existing_instance():
+    _mutex_handle, already_running = _acquire_single_instance_mutex()
+    if already_running:
+        if _wake_existing_instance():
+            return
+        # Give a starting instance up to 2.5s to become ready before waking again
+        for _ in range(5):
+            time.sleep(0.5)
+            if _wake_existing_instance():
+                return
+    elif _wake_existing_instance():
         return
 
+    _configure_webview2_env(disable_gpu="--software-gpu" in args)
+    warm_hardware_cache_async()
     import webview
 
     settings = db.get_settings()
@@ -270,6 +322,73 @@ def main(argv: list[str] | None = None) -> None:
             tray_ref[0] = None
         tray_keepalive.clear()
 
+    def _nudge_webview_repaint(form) -> None:
+        """Force WinForms + embedded WebView2 swapchain repaint after tray restore or wake."""
+        try:
+            form.PerformLayout()
+            form.Invalidate(True)
+            form.Update()
+
+            def _walk(ctrl) -> None:
+                try:
+                    for child in ctrl.Controls:
+                        try:
+                            child.Invalidate()
+                            child.Update()
+                        except Exception:
+                            pass
+                        _walk(child)
+                except Exception:
+                    pass
+
+            _walk(form)
+        except Exception:
+            pass
+
+    def _attach_webview2_recovery(form) -> None:
+        """Auto-reload WebView2 if the Chromium renderer crashes or freezes instead of staying white."""
+        try:
+            def _bind_core(core) -> None:
+                if core is None:
+                    return
+
+                def on_process_failed(_sender, args) -> None:
+                    kind = getattr(args, "ProcessFailedKind", "unknown")
+                    _log_desktop(f"WebView2 ProcessFailed ({kind}) -> auto-reloading UI")
+                    try:
+                        core.Reload()
+                    except Exception:
+                        try:
+                            core.Navigate(f"http://127.0.0.1:{GATEWAY_PORT}/")
+                        except Exception:
+                            pass
+
+                tray_keepalive.append(on_process_failed)
+                core.ProcessFailed += on_process_failed
+
+            def _walk(ctrl) -> None:
+                for child in ctrl.Controls:
+                    if hasattr(child, "CoreWebView2"):
+                        try:
+                            if child.CoreWebView2 is not None:
+                                _bind_core(child.CoreWebView2)
+                            elif hasattr(child, "CoreWebView2InitializationCompleted"):
+                                def on_init_done(sender, _args) -> None:
+                                    try:
+                                        _bind_core(sender.CoreWebView2)
+                                    except Exception:
+                                        pass
+
+                                tray_keepalive.append(on_init_done)
+                                child.CoreWebView2InitializationCompleted += on_init_done
+                        except Exception:
+                            pass
+                    _walk(child)
+
+            _walk(form)
+        except Exception as exc:
+            _log_desktop(f"attach webview2 recovery skipped: {exc}")
+
     def show_from_tray() -> bool:
         if not holder:
             return False
@@ -286,8 +405,10 @@ def main(argv: list[str] | None = None) -> None:
                 if form.WindowState == WinForms.FormWindowState.Minimized:
                     form.WindowState = WinForms.FormWindowState.Normal
                 form.Activate()
+                form.BringToFront()
                 form.TopMost = True
                 form.TopMost = False
+                _nudge_webview_repaint(form)
 
             if form.InvokeRequired:
                 form.BeginInvoke(System.Action(_do_show))
@@ -429,8 +550,10 @@ def main(argv: list[str] | None = None) -> None:
                 form.ShowInTaskbar = True
                 form.Show()
                 form.Activate()
+                form.BringToFront()
                 form.TopMost = True
                 form.TopMost = False
+                _nudge_webview_repaint(form)
 
             if form.InvokeRequired:
                 form.BeginInvoke(System.Action(_do_reset))
@@ -566,12 +689,14 @@ def main(argv: list[str] | None = None) -> None:
                         icon_obj = System.Drawing.SystemIcons.Application
                     form.Icon = icon_obj
                     _setup_winforms_tray(form, icon_obj)
+                    _attach_webview2_recovery(form)
                     _log_desktop(f"tray initialized on UI thread (visible={bool(tray_ref[0] and tray_ref[0].Visible)})")
                 except Exception as exc:
                     _log_desktop(f"ui-thread tray init error: {exc!r}")
 
             if form.InvokeRequired:
-                form.Invoke(System.Action(_init_on_ui_thread))
+                # Use non-blocking BeginInvoke to avoid pywebview GIL / WinForms UI thread deadlocks
+                form.BeginInvoke(System.Action(_init_on_ui_thread))
             else:
                 _init_on_ui_thread()
         except Exception as exc:
