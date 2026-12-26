@@ -32,6 +32,12 @@
         </div>
       </div>
 
+      <button class="sidebar-cmdk-btn" id="btn-open-cmdk" type="button" title="打开命令面板 (Ctrl+K)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/></svg>
+        <span class="sidebar-cmdk-label">搜索命令</span>
+        <kbd class="cmdk-kbd mono">Ctrl K</kbd>
+      </button>
+
       <nav class="nav-group" aria-label="主导航">
         <button class="nav-item active" data-view="models">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
@@ -680,7 +686,19 @@
     </div>
   </div>
 
-  <!-- Toast Feedback -->
+  <!-- Global Command Palette (cmdk-style, Ctrl+K) -->
+  <div class="modal-backdrop cmdk-backdrop hidden" id="cmdk-modal">
+    <div class="cmdk-card" role="dialog" aria-modal="true" aria-label="快捷命令面板">
+      <div class="cmdk-head">
+        <svg class="cmdk-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/></svg>
+        <input type="text" id="cmdk-input" class="cmdk-input" placeholder="输入模型名或命令…" autocomplete="off" spellcheck="false" />
+        <kbd class="cmdk-kbd mono">ESC</kbd>
+      </div>
+      <div class="cmdk-list" id="cmdk-list"></div>
+    </div>
+  </div>
+
+  <!-- Sonner-style Stacked Spring Toast Feedback -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
   <script type="module" src="./js/app.js"></script>

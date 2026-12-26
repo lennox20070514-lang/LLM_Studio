@@ -1,4 +1,21 @@
 import { api, estimateModelVram } from './api.js';
+import {
+  toast,
+  renderNumberFlow,
+  createCommandPalette,
+  positionFloating,
+  initFloatingTooltips,
+  syncSegmentedIndicators,
+  initSegmentedResizeSync
+} from './ui-kit.js';
+
+let segSyncRaf = 0;
+function scheduleSegSync() {
+  cancelAnimationFrame(segSyncRaf);
+  segSyncRaf = requestAnimationFrame(() => syncSegmentedIndicators());
+}
+
+let cmdk = null;
 
 const CATEGORY_LABEL = {
   llm: '语言',
@@ -96,18 +113,8 @@ function getRunningModels(category) {
   );
 }
 
-function showToast(text) {
-  const stack = $('#toast-stack');
-  const el = document.createElement('div');
-  el.className = 'toast';
-  el.textContent = text;
-  stack.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(6px)';
-    el.style.transition = 'all 0.16s ease';
-    setTimeout(() => el.remove(), 180);
-  }, 2400);
+function showToast(text, opts) {
+  toast.show(text, opts);
 }
 
 const COPY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="4" width="11" height="13" rx="2.5"/><path d="M15 17v1a2.5 2.5 0 0 1-2.5 2.5h-6A2.5 2.5 0 0 1 4 18V9.5A2.5 2.5 0 0 1 6.5 7H9"/></svg>';
@@ -278,6 +285,7 @@ function syncThemeControls() {
     customBtn.setAttribute('aria-expanded', String(themeDrawerOpen));
     drawer.classList.toggle('hidden', !themeDrawerOpen);
   }
+  scheduleSegSync();
 }
 
 function openConfirmModal({ title, message, confirmLabel = '确认', onConfirm }) {
@@ -304,14 +312,19 @@ function switchView(view) {
       if (chatMode === 'audio' && voiceSubMode === 'tts') $('#voice-tts-input')?.focus();
       else if (chatMode !== 'audio') $('#chat-input')?.focus();
     }, 40);
-  } else if (view === 'stats' || view === 'keys') {
+  } else if (view === 'stats') {
+    if (snap) renderStatsView();
+    refreshSnapshot();
+  } else if (view === 'keys') {
     refreshSnapshot();
   }
+  scheduleSegSync();
 }
 
 function switchCategory(cat) {
   activeCategory = cat;
   renderModelsView();
+  scheduleSegSync();
 }
 
 async function refreshSnapshot() {
@@ -350,7 +363,7 @@ function renderTopbar() {
   const bar = $('#top-vram-bar');
   bar.style.width = `${pct.toFixed(1)}%`;
   bar.classList.toggle('high', pct >= 82);
-  $('#top-vram-val').textContent = `${snap.vramUsedGb.toFixed(1)} / ${snap.hardware.vramTotalGb.toFixed(1)} GB`;
+  renderNumberFlow($('#top-vram-val'), `${snap.vramUsedGb.toFixed(1)} / ${snap.hardware.vramTotalGb.toFixed(1)} GB`);
 
   // Update badge dot on Settings nav
   const updDot = $('#nav-dot-update');
@@ -387,6 +400,7 @@ function renderDownloadManager() {
   const list = $('#dl-task-list');
   if (!queue.length) {
     list.innerHTML = '<div class="dl-empty">当前无下载任务</div>';
+    requestAnimationFrame(() => positionFloating(trigger, pop, { offset: 8, padding: 12, align: 'end' }));
     return;
   }
 
@@ -443,6 +457,8 @@ function renderDownloadManager() {
       `;
     })
     .join('');
+
+  requestAnimationFrame(() => positionFloating(trigger, pop, { offset: 8, padding: 12, align: 'end' }));
 }
 
 function buildModelCard(m) {
@@ -710,12 +726,13 @@ function renderModelsView() {
 
     const bench = activeLlm ? snap.benchmarks[activeLlm.id] : null;
     if (!isBenchRunning) {
-      $('#bench-gen').textContent = bench ? bench.genTps.toFixed(1) : '--';
-      $('#bench-prefill').textContent = bench ? bench.prefillTps : '--';
-      $('#bench-ttft').textContent = bench ? bench.ttftMs : '--';
+      renderNumberFlow($('#bench-gen'), bench ? bench.genTps.toFixed(1) : '--');
+      renderNumberFlow($('#bench-prefill'), bench ? String(bench.prefillTps) : '--');
+      renderNumberFlow($('#bench-ttft'), bench ? String(bench.ttftMs) : '--');
     }
     $('#btn-run-bench').disabled = !activeLlm || isBenchRunning || Boolean(busyModelId);
   }
+  scheduleSegSync();
 
   const list = $('#model-list');
   list.innerHTML = '';
@@ -842,11 +859,25 @@ function renderStatsView() {
     { val: `${activeDays} 天`, label: '活跃天数' }
   ];
 
-  $('#stats-kpi-grid').innerHTML = kpis
-    .map((k) => `<div class="kpi-item"><div class="kpi-val">${k.val}</div><div class="kpi-label">${k.label}</div></div>`)
-    .join('');
+  const kpiGrid = $('#stats-kpi-grid');
+  if (kpiGrid.children.length !== kpis.length) {
+    kpiGrid.innerHTML = kpis
+      .map((k) => `<div class="kpi-item"><div class="kpi-val"></div><div class="kpi-label">${escapeHtml(k.label)}</div></div>`)
+      .join('');
+  }
+  if (currentView === 'stats') {
+    kpis.forEach((k, idx) => {
+      const itemEl = kpiGrid.children[idx];
+      if (!itemEl) return;
+      const valEl = itemEl.querySelector('.kpi-val');
+      const lblEl = itemEl.querySelector('.kpi-label');
+      if (lblEl) lblEl.textContent = k.label;
+      if (valEl) renderNumberFlow(valEl, k.val);
+    });
+  }
 
   $$('#stats-mode-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === statsMode));
+  scheduleSegSync();
 
   const grid = $('#matrix-grid');
   grid.innerHTML = '';
@@ -1435,6 +1466,7 @@ function renderVoiceControls() {
       ? '拖拽音频文件或点击录音'
       : '未下载语音识别模型';
   }
+  scheduleSegSync();
 }
 
 function renderVoiceResults() {
@@ -1611,6 +1643,7 @@ function renderStudioModelPopover() {
         <button class="btn-primary btn-xs" data-studio-add-cat="${curCat}">添加</button>
       </div>
     `;
+    requestAnimationFrame(() => positionFloating(btn, pop, { offset: 6, padding: 12, align: 'end' }));
     return;
   }
 
@@ -1641,6 +1674,7 @@ function renderStudioModelPopover() {
       `;
     })
     .join('');
+  requestAnimationFrame(() => positionFloating(btn, pop, { offset: 6, padding: 12, align: 'end' }));
 }
 
 function renderChatHeader() {
@@ -1717,7 +1751,7 @@ function renderChatHeader() {
       }
       if (tpsEl) {
         if (chatLastTps && chatLastTps > 0) {
-          tpsEl.textContent = `${chatLastTps.toFixed(1)} tok/s`;
+          renderNumberFlow(tpsEl, `${chatLastTps.toFixed(1)} tok/s`);
           tpsEl.classList.remove('hidden');
         } else {
           tpsEl.classList.add('hidden');
@@ -1745,6 +1779,7 @@ function renderChatHeader() {
   if (chatMode === 'audio') {
     renderVoiceControls();
   }
+  scheduleSegSync();
 }
 
 function renderChatMessages() {
@@ -2346,6 +2381,7 @@ function renderAll() {
       renderCatalog();
     }
   }
+  scheduleSegSync();
 }
 
 async function handleModelAction(action, id) {
@@ -2411,9 +2447,9 @@ async function handleBenchmark() {
   if (!getRunningModels('llm').length || isBenchRunning) return;
   isBenchRunning = true;
   renderModelsView();
-  $('#bench-gen').textContent = '…';
-  $('#bench-prefill').textContent = '…';
-  $('#bench-ttft').textContent = '…';
+  renderNumberFlow($('#bench-gen'), '…');
+  renderNumberFlow($('#bench-prefill'), '…');
+  renderNumberFlow($('#bench-ttft'), '…');
   try {
     const { result, snapshot } = await api.runBenchmark();
     snap = snapshot;
@@ -2426,7 +2462,247 @@ async function handleBenchmark() {
   }
 }
 
+function buildCommandItems() {
+  if (!snap) return [];
+  const items = [];
+
+  // 1. Installed local models — quick start / stop from anywhere
+  (snap.models || []).forEach((m) => {
+    const isRunning = snap.runningModelIds.includes(m.id);
+    const effectiveCtx =
+      m.category === 'llm' ? (isRunning ? snap.activeConfig.ctxSize : m.ctxSize || m.defaultCtx) : null;
+    const vram = estimateModelVram(m, effectiveCtx);
+    items.push({
+      group: '本地模型',
+      title: m.name,
+      subtitle: `${CATEGORY_LABEL[m.category] || m.category} · ${vram.toFixed(1)} GB`,
+      dot: isRunning ? 'running' : 'idle',
+      badge: isRunning ? '停止' : '启用',
+      keywords: `${m.id} ${m.category} ${CATEGORY_LABEL[m.category] || ''} start stop 启动 停止`,
+      action: () => handleModelAction(isRunning ? 'stop' : 'start', m.id)
+    });
+  });
+
+  // 2. Views & Workspaces
+  const navIcon =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+  const actionIcon =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+
+  items.push(
+    {
+      group: '页面导航',
+      title: '模型 · 语言推理',
+      icon: navIcon,
+      keywords: 'models llm 语言 模型',
+      action: () => {
+        switchView('models');
+        switchCategory('llm');
+      }
+    },
+    {
+      group: '页面导航',
+      title: '模型 · 语音 / 图像 / 视频',
+      icon: navIcon,
+      keywords: 'models image video audio 图像 视频 语音',
+      action: () => {
+        switchView('models');
+        switchCategory(activeCategory === 'llm' ? 'image' : activeCategory);
+      }
+    },
+    {
+      group: '页面导航',
+      title: '对话工作台',
+      icon: navIcon,
+      keywords: 'chat studio 对话 聊天',
+      action: () => {
+        chatMode = 'text';
+        switchView('chat');
+      }
+    },
+    {
+      group: '页面导航',
+      title: '图像生成工作台',
+      icon: navIcon,
+      keywords: 'image flux sd 生图 画图 图像',
+      action: () => {
+        chatMode = 'image';
+        switchView('chat');
+      }
+    },
+    {
+      group: '页面导航',
+      title: '视频生成工作台',
+      icon: navIcon,
+      keywords: 'video wan 视频',
+      action: () => {
+        chatMode = 'video';
+        switchView('chat');
+      }
+    },
+    {
+      group: '页面导航',
+      title: '语音合成与识别工作台',
+      icon: navIcon,
+      keywords: 'audio voice tts asr 语音 录音',
+      action: () => {
+        chatMode = 'audio';
+        switchView('chat');
+      }
+    },
+    {
+      group: '页面导航',
+      title: 'API Keys 与接入地址',
+      icon: navIcon,
+      keywords: 'api key baseurl gateway 密钥',
+      action: () => switchView('keys')
+    },
+    {
+      group: '页面导航',
+      title: '用量统计',
+      icon: navIcon,
+      keywords: 'stats usage token 统计 热力图',
+      action: () => switchView('stats')
+    },
+    {
+      group: '页面导航',
+      title: '设置与镜像源',
+      icon: navIcon,
+      keywords: 'settings theme mirror 设置 主题 镜像 内核',
+      action: () => switchView('settings')
+    }
+  );
+
+  // 3. Quick Actions
+  const runningLlm = getRunningModels('llm')[0];
+  const baseUrl = snap.gateway.allowLan ? snap.gateway.lanBaseUrl : snap.gateway.baseUrl;
+  const firstKey = (snap.keys || [])[0];
+
+  items.push(
+    {
+      group: '快捷操作',
+      title: `添加${CATEGORY_LABEL[activeCategory] || ''}在线模型`,
+      icon: actionIcon,
+      keywords: 'add download search model 下载 搜索 添加模型',
+      action: () => {
+        switchView('models');
+        openAddModal(activeCategory);
+      }
+    },
+    {
+      group: '快捷操作',
+      title: '导入本地已下载模型',
+      icon: actionIcon,
+      keywords: 'import local folder gguf safetensors 本地导入',
+      action: () => {
+        switchView('models');
+        openAddModal(activeCategory);
+        localImportMode = true;
+        syncAddModalMode();
+      }
+    },
+    {
+      group: '快捷操作',
+      title: '复制 API Base URL',
+      subtitle: baseUrl,
+      icon: actionIcon,
+      keywords: 'copy url endpoint gateway 地址',
+      action: () => copyText(baseUrl, null, '已复制 Base URL')
+    }
+  );
+
+  if (firstKey) {
+    items.push({
+      group: '快捷操作',
+      title: `复制 API Key（${firstKey.name}）`,
+      icon: actionIcon,
+      keywords: 'copy api key secret token 密钥',
+      action: () => copyText(firstKey.secret, null, `已复制 ${firstKey.name}`)
+    });
+  }
+
+  if (runningLlm) {
+    items.push({
+      group: '快捷操作',
+      title: '测试当前语言模型输出速度',
+      subtitle: runningLlm.name,
+      icon: actionIcon,
+      keywords: 'benchmark speed tok/s 测速 性能',
+      action: () => {
+        switchView('models');
+        switchCategory('llm');
+        handleBenchmark();
+      }
+    });
+  }
+
+  items.push(
+    {
+      group: '快捷操作',
+      title: snap.activeConfig.thinking ? '关闭深度思考模式' : '开启深度思考模式',
+      icon: actionIcon,
+      badge: snap.activeConfig.thinking ? '当前开' : '当前关',
+      keywords: 'thinking reasoning 思考 推理',
+      action: async () => {
+        const next = !snap.activeConfig.thinking;
+        snap = await api.toggleThinking(next);
+        renderAll();
+        showToast(next ? '思考模式已开启' : '思考模式已关闭');
+      }
+    },
+    {
+      group: '快捷操作',
+      title: snap.smartModality ? '关闭智能模态调度' : '开启智能模态调度',
+      icon: actionIcon,
+      badge: snap.smartModality ? '当前开' : '当前关',
+      keywords: 'smart modality vram swap 智能模态 显存',
+      action: async () => {
+        const next = !snap.smartModality;
+        snap = await api.toggleSmartModality(next);
+        renderAll();
+        showToast(next ? '智能模态已开启' : '智能模态已关闭');
+      }
+    },
+    {
+      group: '快捷操作',
+      title: themeState.mode === 'dark' ? '切换为浅色外观' : '切换为深色外观',
+      icon: actionIcon,
+      keywords: 'theme dark light 主题 深色 浅色',
+      action: () => {
+        const nextMode = themeState.mode === 'dark' ? 'light' : 'dark';
+        applyThemeState({ mode: nextMode }, { persist: true });
+        showToast(nextMode === 'dark' ? '已切换深色主题' : '已切换浅色主题');
+      }
+    },
+    {
+      group: '快捷操作',
+      title: '打开下载管理',
+      icon: actionIcon,
+      keywords: 'download queue task 下载 管理 进度',
+      action: () => {
+        dlPopoverOpen = true;
+        renderDownloadManager();
+      }
+    },
+    {
+      group: '快捷操作',
+      title: '检查软件更新',
+      icon: actionIcon,
+      keywords: 'update release version 更新 版本',
+      action: () => {
+        switchView('settings');
+        $('#btn-check-update')?.click();
+      }
+    }
+  );
+
+  return items;
+}
+
 function bindEvents() {
+  cmdk = createCommandPalette({ getItems: buildCommandItems });
+  $('#btn-open-cmdk')?.addEventListener('click', () => cmdk.open());
+
   $$('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
@@ -3587,6 +3863,8 @@ async function init() {
     applyThemeState({ mode: 'light', palette: 'ice' });
   }
   initNativeWindowControls();
+  initFloatingTooltips();
+  initSegmentedResizeSync();
   bindEvents();
 
   let lastErr = null;
