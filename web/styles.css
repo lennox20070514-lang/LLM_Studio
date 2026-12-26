@@ -84,7 +84,7 @@
 }
 
 /* Warm Alabaster Palette (Claude-style preset) */
-[data-palette="warm"] {
+:root[data-palette="warm"] {
   --bg-page: #faf9f5;
   --bg-sidebar: #f4f2ec;
   --bg-card: #ffffff;
@@ -106,7 +106,7 @@
   --dot-l4: #b54f2f;
 }
 
-[data-theme="dark"][data-palette="warm"] {
+:root[data-theme="dark"][data-palette="warm"] {
   --bg-page: #191816;
   --bg-sidebar: #141311;
   --bg-card: #22211e;
@@ -129,7 +129,7 @@
 }
 
 /* Soft Personalized Palettes */
-[data-palette="ice"] {
+:root[data-palette="ice"] {
   --bg-page: #f3f7fc;
   --bg-sidebar: #ebf2fa;
   --bg-card: #ffffff;
@@ -147,7 +147,7 @@
   --dot-l4: #366399;
 }
 
-[data-theme="dark"][data-palette="ice"] {
+:root[data-theme="dark"][data-palette="ice"] {
   --bg-page: #13171d;
   --bg-sidebar: #0f1318;
   --bg-card: #1a2029;
@@ -165,7 +165,7 @@
   --dot-l4: #76a9e3;
 }
 
-[data-palette="mist"] {
+:root[data-palette="mist"] {
   --bg-page: #f5f6f8;
   --bg-sidebar: #eef0f3;
   --bg-card: #ffffff;
@@ -183,7 +183,7 @@
   --dot-l4: #3e4756;
 }
 
-[data-theme="dark"][data-palette="mist"] {
+:root[data-theme="dark"][data-palette="mist"] {
   --bg-page: #151618;
   --bg-sidebar: #111214;
   --bg-card: #1d1f22;
@@ -201,7 +201,7 @@
   --dot-l4: #a2adbe;
 }
 
-[data-palette="sage"] {
+:root[data-palette="sage"] {
   --bg-page: #f3f7f4;
   --bg-sidebar: #ebf2ed;
   --bg-card: #ffffff;
@@ -219,7 +219,7 @@
   --dot-l4: #346b52;
 }
 
-[data-theme="dark"][data-palette="sage"] {
+:root[data-theme="dark"][data-palette="sage"] {
   --bg-page: #131816;
   --bg-sidebar: #0f1412;
   --bg-card: #1a211e;
@@ -237,7 +237,7 @@
   --dot-l4: #72ba99;
 }
 
-[data-palette="lavender"] {
+:root[data-palette="lavender"] {
   --bg-page: #f6f4fb;
   --bg-sidebar: #efecf7;
   --bg-card: #ffffff;
@@ -255,7 +255,7 @@
   --dot-l4: #5f4a91;
 }
 
-[data-theme="dark"][data-palette="lavender"] {
+:root[data-theme="dark"][data-palette="lavender"] {
   --bg-page: #16141c;
   --bg-sidebar: #121017;
   --bg-card: #1e1b26;
@@ -273,7 +273,7 @@
   --dot-l4: #a491d6;
 }
 
-[data-palette="blush"] {
+:root[data-palette="blush"] {
   --bg-page: #faf4f6;
   --bg-sidebar: #f4ebee;
   --bg-card: #ffffff;
@@ -291,7 +291,7 @@
   --dot-l4: #964c5d;
 }
 
-[data-theme="dark"][data-palette="blush"] {
+:root[data-theme="dark"][data-palette="blush"] {
   --bg-page: #1a1517;
   --bg-sidebar: #151113;
   --bg-card: #231c1f;
@@ -3599,6 +3599,120 @@ button:disabled {
 .voice-dropzone.drag-over {
   transform: scale(1.006);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Sponsor Entry & Polite Milestone Modal */
+.sponsor-entry-btn {
+  gap: 5px;
+}
+
+.sponsor-entry-btn svg {
+  color: var(--accent);
+  transition: transform 0.18s var(--ease-spring);
+}
+
+.sponsor-entry-btn:hover svg {
+  transform: scale(1.12);
+}
+
+.sponsor-entry-btn.supported svg {
+  fill: var(--accent);
+}
+
+.sponsor-modal-card {
+  max-width: 440px;
+  gap: 14px;
+}
+
+.sponsor-desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.65;
+}
+
+.sponsor-desc strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.sponsor-qr-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 2px 0;
+}
+
+.sponsor-qr-card {
+  padding: 12px 12px 10px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+}
+
+.sponsor-qr-frame {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  padding: 6px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.sponsor-qr-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.sponsor-qr-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.sponsor-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.sponsor-dot.wechat {
+  background: #07c160;
+}
+
+.sponsor-dot.alipay {
+  background: #1677ff;
+}
+
+.sponsor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+#sponsor-actions-manual {
+  justify-content: space-between;
+}
+
+.sponsor-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 @media (max-width: 860px) {

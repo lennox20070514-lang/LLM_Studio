@@ -335,5 +335,13 @@ export const api = {
       body: JSON.stringify(themePatch)
     });
     return res.snapshot;
+  },
+
+  async submitSponsorAction(action) {
+    const res = await request('/api/settings/sponsor', {
+      method: 'POST',
+      body: JSON.stringify({ action })
+    });
+    return res.snapshot;
   }
 };

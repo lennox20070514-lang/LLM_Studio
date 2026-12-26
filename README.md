@@ -46,3 +46,9 @@ LLM_local/
 ├── docs/                  # REQUIREMENTS.md（活文档）、ARCHITECTURE.md
 └── data/                  # 便携数据目录（.gitignore 忽略，随 exe 同级目录自动创建）
 ```
+
+## 开源协议与赞赏
+
+本项目采用 [MIT License](LICENSE) 开源免费发布，无广告、无订阅、无任何功能限制。
+
+如果你觉得 LLM Studio 帮到了你，欢迎在应用内「设置 → 赞赏」请作者喝杯咖啡，或给仓库点一个 Star 支持持续更新！

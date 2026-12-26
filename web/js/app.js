@@ -80,6 +80,8 @@ let localScanItems = [];
 let localScanPath = '';
 let isScanningLocal = false;
 let confirmCallback = null;
+let sponsorModalMode = 'manual';
+let sponsorPromptChecked = false;
 let themeState = {
   mode: 'light',
   palette: 'ice',
@@ -296,6 +298,63 @@ function openConfirmModal({ title, message, confirmLabel = '确认', onConfirm }
 function closeConfirmModal() {
   confirmCallback = null;
   $('#confirm-modal').classList.add('hidden');
+}
+
+function openSponsorModal(mode = 'manual') {
+  sponsorModalMode = mode;
+  const sp = snap?.sponsor || {};
+  const titleEl = $('#sponsor-title');
+  const descEl = $('#sponsor-desc');
+  const autoBar = $('#sponsor-actions-auto');
+  const manualBar = $('#sponsor-actions-manual');
+  const manualDonated = $('#btn-sponsor-manual-donated');
+  const thanksNote = $('#sponsor-thanks-note');
+
+  if (mode === 'auto') {
+    titleEl.textContent = '如果 LLM Studio 帮到了你';
+    const statParts = [];
+    if (sp.totalRequests > 0) statParts.push(`<strong>${sp.totalRequests}</strong> 次调用`);
+    if (sp.totalTokens > 0) statParts.push(`<strong>${fmtNum(sp.totalTokens)}</strong> Tokens`);
+    const lead = statParts.length
+      ? `你已经用 LLM Studio 在本机完成了 ${statParts.join(' / ')}。`
+      : `你已经使用 LLM Studio 超过 ${sp.daysUsed || 3} 天了。`;
+    descEl.innerHTML = `${lead}这是一款完全免费、开源、无广告的个人作品，如果它帮你省下了折腾环境的时间，欢迎请作者喝杯咖啡，支持持续适配新模型与内核。`;
+    autoBar?.classList.remove('hidden');
+    manualBar?.classList.add('hidden');
+  } else {
+    titleEl.textContent = '赞赏支持';
+    descEl.textContent =
+      'LLM Studio 采用 MIT 协议完全开源免费、无广告。如果它用起来顺手，欢迎请作者喝杯咖啡，你的支持是持续更新的动力。';
+    autoBar?.classList.add('hidden');
+    manualBar?.classList.remove('hidden');
+    if (sp.dismissed) {
+      if (thanksNote) thanksNote.textContent = '感谢你的支持';
+      manualDonated?.classList.add('hidden');
+    } else {
+      if (thanksNote) thanksNote.textContent = '';
+      manualDonated?.classList.remove('hidden');
+    }
+  }
+  $('#sponsor-modal')?.classList.remove('hidden');
+}
+
+function closeSponsorModal() {
+  $('#sponsor-modal')?.classList.add('hidden');
+}
+
+function maybeTriggerSponsorPrompt() {
+  if (sponsorPromptChecked || !snap?.sponsor?.shouldPrompt) return;
+  sponsorPromptChecked = true;
+  setTimeout(() => {
+    if (!snap?.sponsor?.shouldPrompt) return;
+    if (busyModelId || chatStreaming) return;
+    const anyModalOpen =
+      !$('#add-modal')?.classList.contains('hidden') ||
+      !$('#confirm-modal')?.classList.contains('hidden') ||
+      !$('#sponsor-modal')?.classList.contains('hidden');
+    if (anyModalOpen) return;
+    openSponsorModal('auto');
+  }, 2200);
 }
 
 function switchView(view) {
@@ -1026,6 +1085,10 @@ function renderSettingsView() {
   const noteEl = $('#about-update-note');
   const chkBtn = $('#btn-check-update');
   const applyBtn = $('#btn-apply-update');
+  const spBtn = $('#btn-open-sponsor');
+  if (spBtn) {
+    spBtn.classList.toggle('supported', Boolean(snap.sponsor && snap.sponsor.dismissed));
+  }
 
   chkBtn.disabled = isCheckingUpdate || upd.status === 'downloading' || upd.status === 'applying';
   chkBtn.textContent = isCheckingUpdate ? '检查中…' : '检查更新';
@@ -2960,6 +3023,38 @@ function bindEvents() {
     if (cb) cb();
   });
 
+  // Sponsor modal (Settings button + PCL-style polite prompt)
+  const submitSponsor = async (action, msg) => {
+    closeSponsorModal();
+    try {
+      snap = await api.submitSponsorAction(action);
+      renderSettingsView();
+      if (msg) showToast(msg);
+    } catch {
+      // ignore transient failures
+    }
+  };
+  $('#btn-open-sponsor')?.addEventListener('click', () => openSponsorModal('manual'));
+  $('#btn-sponsor-donated')?.addEventListener('click', () =>
+    submitSponsor('donated', '非常感谢你的支持，提示已永久关闭')
+  );
+  $('#btn-sponsor-manual-donated')?.addEventListener('click', () =>
+    submitSponsor('donated', '非常感谢你的支持')
+  );
+  $('#btn-sponsor-refuse')?.addEventListener('click', () => submitSponsor('refuse', null));
+  $('#btn-sponsor-manual-close')?.addEventListener('click', closeSponsorModal);
+  const dismissSponsorOverlay = () => {
+    if (sponsorModalMode === 'auto') {
+      submitSponsor('refuse', null);
+    } else {
+      closeSponsorModal();
+    }
+  };
+  $('#btn-close-sponsor')?.addEventListener('click', dismissSponsorOverlay);
+  $('#sponsor-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'sponsor-modal') dismissSponsorOverlay();
+  });
+
   // PCL-style Download Manager popover
   $('#btn-dl-manager').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -3643,6 +3738,7 @@ async function init() {
     applyThemeState(snap.theme);
   }
   renderAll();
+  maybeTriggerSponsorPrompt();
   startTelemetryLoop();
 }
 

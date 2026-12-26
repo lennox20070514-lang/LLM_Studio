@@ -113,6 +113,10 @@ class StationDB:
                 "theme_palette": "ice",
                 "theme_custom_bg": "#f3f7fb",
                 "theme_custom_accent": "#4c7eb8",
+                "first_seen_at": str(int(time.time())),
+                "model_start_count": "0",
+                "sponsor_dismissed": "0",
+                "sponsor_snoozed_until": "0",
             }
             for k, v in defaults.items():
                 conn.execute(
@@ -161,6 +165,76 @@ class StationDB:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (key, value),
             )
+
+    def increment_model_starts(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key='model_start_count'"
+            ).fetchone()
+            cur = int(row["value"]) if row and str(row["value"]).isdigit() else 0
+            nxt = cur + 1
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES('model_start_count', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(nxt),),
+            )
+        return nxt
+
+    def get_sponsor_state(self) -> dict[str, Any]:
+        now = int(time.time())
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value FROM settings WHERE key IN "
+                "('first_seen_at', 'model_start_count', 'sponsor_dismissed', 'sponsor_snoozed_until')"
+            ).fetchall()
+            raw = {r["key"]: r["value"] for r in rows}
+            u_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS reqs,
+                    COALESCE(SUM(input_tokens + cache_tokens + output_tokens), 0) AS toks,
+                    COUNT(DISTINCT date) AS active_days
+                FROM usage_events
+                """
+            ).fetchone()
+            k_row = conn.execute(
+                "SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(tokens), 0) AS toks FROM api_keys"
+            ).fetchone()
+
+        first_seen = int(raw.get("first_seen_at") or now)
+        model_starts = int(raw.get("model_start_count") or 0)
+        dismissed = raw.get("sponsor_dismissed", "0") == "1"
+        snoozed_until = int(raw.get("sponsor_snoozed_until") or 0)
+
+        ev_reqs = int(u_row["reqs"] or 0) if u_row else 0
+        ev_toks = int(u_row["toks"] or 0) if u_row else 0
+        active_days = int(u_row["active_days"] or 0) if u_row else 0
+        key_reqs = int(k_row["reqs"] or 0) if k_row else 0
+        key_toks = int(k_row["toks"] or 0) if k_row else 0
+
+        total_reqs = max(ev_reqs, key_reqs)
+        total_toks = max(ev_toks, key_toks)
+        elapsed_days = max(1, int((now - first_seen) // 86400) + 1)
+        enough_days = elapsed_days >= 3 or active_days >= 3
+        enough_usage = total_reqs >= 50 or total_toks >= 100_000 or model_starts >= 10
+        should_prompt = (not dismissed) and (now >= snoozed_until) and enough_days and enough_usage
+
+        return {
+            "dismissed": dismissed,
+            "snoozedUntil": snoozed_until,
+            "shouldPrompt": should_prompt,
+            "totalRequests": total_reqs,
+            "totalTokens": total_toks,
+            "modelStarts": model_starts,
+            "daysUsed": max(elapsed_days, active_days),
+        }
+
+    def record_sponsor_action(self, action: str) -> dict[str, Any]:
+        if action == "donated":
+            self.set_setting("sponsor_dismissed", "1")
+        elif action == "refuse":
+            self.set_setting("sponsor_snoozed_until", str(int(time.time()) + 14 * 86400))
+        return self.get_sponsor_state()
 
     # --- API Keys ---
     def list_keys(self) -> list[dict[str, Any]]:

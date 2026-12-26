@@ -610,6 +610,10 @@
               <span class="about-update-note muted-text" id="about-update-note"></span>
             </div>
             <div class="about-actions">
+              <button class="btn-ghost btn-xs sponsor-entry-btn" id="btn-open-sponsor">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                <span>赞赏</span>
+              </button>
               <button class="btn-ghost btn-xs" id="btn-open-logs">日志</button>
               <a class="btn-ghost btn-xs link-btn" id="link-github" href="https://github.com/lennox20070514-lang/LLM_Studio" target="_blank" rel="noopener">GitHub</a>
               <button class="btn-secondary btn-xs" id="btn-check-update">检查更新</button>
@@ -676,6 +680,50 @@
       <div class="confirm-actions">
         <button class="btn-ghost" id="btn-confirm-cancel">取消</button>
         <button class="btn-primary" id="btn-confirm-ok">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sponsor Modal (Settings Entry + PCL-style Polite Milestone Prompt) -->
+  <div class="modal-backdrop hidden" id="sponsor-modal">
+    <div class="modal-card sponsor-modal-card" role="dialog" aria-modal="true" aria-labelledby="sponsor-title">
+      <div class="modal-head">
+        <h3 class="confirm-title" id="sponsor-title">如果 LLM Studio 帮到了你</h3>
+        <button class="modal-close" id="btn-close-sponsor" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <p class="sponsor-desc" id="sponsor-desc"></p>
+      <div class="sponsor-qr-grid">
+        <div class="sponsor-qr-card">
+          <div class="sponsor-qr-frame">
+            <img src="./sponsor_wechat.png" alt="微信赞赏码" />
+          </div>
+          <div class="sponsor-qr-label">
+            <span class="sponsor-dot wechat"></span>
+            <span>微信赞赏</span>
+          </div>
+        </div>
+        <div class="sponsor-qr-card">
+          <div class="sponsor-qr-frame">
+            <img src="./sponsor_alipay.png" alt="支付宝收款码" />
+          </div>
+          <div class="sponsor-qr-label">
+            <span class="sponsor-dot alipay"></span>
+            <span>支付宝</span>
+          </div>
+        </div>
+      </div>
+      <div class="sponsor-actions" id="sponsor-actions-auto">
+        <button class="btn-ghost" id="btn-sponsor-refuse">残忍拒绝</button>
+        <button class="btn-primary" id="btn-sponsor-donated">我已赞赏</button>
+      </div>
+      <div class="sponsor-actions hidden" id="sponsor-actions-manual">
+        <span class="muted-text" id="sponsor-thanks-note"></span>
+        <div class="sponsor-actions-right">
+          <button class="btn-ghost hidden" id="btn-sponsor-manual-donated">我已赞赏</button>
+          <button class="btn-secondary" id="btn-sponsor-manual-close">关闭</button>
+        </div>
       </div>
     </div>
   </div>

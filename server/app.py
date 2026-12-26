@@ -479,6 +479,7 @@ def _build_snapshot() -> dict[str, Any]:
         "models": models,
         "keys": db.list_keys(),
         "dailySeries": db.get_daily_series(364),
+        "sponsor": db.get_sponsor_state(),
     }
 
 
@@ -597,6 +598,18 @@ def api_clear_downloads():
     runtime_installer.clear_finished()
     sd_installer.clear_finished()
     audio_installer.clear_finished()
+    return {"snapshot": _build_snapshot()}
+
+
+class SponsorActionReq(BaseModel):
+    action: str  # donated | refuse
+
+
+@app.post("/api/settings/sponsor")
+def api_sponsor_action(req: SponsorActionReq):
+    if req.action not in ("donated", "refuse"):
+        raise HTTPException(status_code=400, detail="不支持的操作")
+    db.record_sponsor_action(req.action)
     return {"snapshot": _build_snapshot()}
 
 
@@ -815,6 +828,7 @@ async def api_start_model(req: StartModelReq):
                 await asyncio.to_thread(runtime.start, target_llm, ctx)
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+            db.increment_model_starts()
             return {"swapped": swapped, "ctxSize": ctx, "snapshot": _build_snapshot()}
 
         discovered_img = _all_image_models(settings["downloadDir"])
@@ -825,6 +839,7 @@ async def api_start_model(req: StartModelReq):
                 await asyncio.to_thread(sd_runtime.start, target_img)
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+            db.increment_model_starts()
             return {"swapped": swapped, "snapshot": _build_snapshot()}
 
         discovered_vid = _all_video_models(settings["downloadDir"])
@@ -835,6 +850,7 @@ async def api_start_model(req: StartModelReq):
                 await asyncio.to_thread(sd_runtime.start, target_vid)
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+            db.increment_model_starts()
             return {"swapped": swapped, "snapshot": _build_snapshot()}
 
         discovered_aud = _all_audio_models(settings["downloadDir"])
@@ -844,6 +860,7 @@ async def api_start_model(req: StartModelReq):
                 audio_runtime.start(target_aud)
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+            db.increment_model_starts()
             return {"swapped": [], "snapshot": _build_snapshot()}
 
         raise HTTPException(status_code=404, detail="模型不存在")
