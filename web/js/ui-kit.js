@@ -1,6 +1,5 @@
 // High-craft zero-dependency UI primitives inspired by:
 // - emilkowalski/sonner (stacked spring toasts with hover expand & swipe dismiss)
-// - pacocoursey/cmdk (global Ctrl+K command palette with fuzzy search & keyboard nav)
 // - barvian/number-flow (accessible odometer rolling digits)
 // - floating-ui/floating-ui (collision-aware viewport positioning)
 
@@ -249,195 +248,7 @@ export function renderNumberFlow(el, rawText) {
   }
 }
 
-/* ==================== 3. cmdk-Style Global Command Palette (Ctrl+K) ==================== */
-
-export function createCommandPalette({ getItems }) {
-  const backdrop = document.getElementById('cmdk-modal');
-  const input = document.getElementById('cmdk-input');
-  const listEl = document.getElementById('cmdk-list');
-  if (!backdrop || !input || !listEl) {
-    return { open() {}, close() {}, toggle() {}, isOpen: () => false };
-  }
-
-  let openState = false;
-  let filtered = [];
-  let selectedIdx = 0;
-
-  function scoreMatch(item, query) {
-    if (!query) return 1;
-    const hay = `${item.title} ${item.subtitle || ''} ${item.group || ''} ${item.keywords || ''}`.toLowerCase();
-    const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
-    let score = 0;
-    for (const tok of tokens) {
-      const pos = hay.indexOf(tok);
-      if (pos === -1) return 0;
-      score += pos === 0 ? 12 : hay.startsWith(tok) ? 10 : 5;
-      if (item.title.toLowerCase().includes(tok)) score += 6;
-    }
-    return score;
-  }
-
-  function render() {
-    const q = (input.value || '').trim();
-    const all = (typeof getItems === 'function' ? getItems() : []) || [];
-    filtered = all
-      .map((item) => ({ item, score: scoreMatch(item, q) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => (q ? b.score - a.score : 0))
-      .map((x) => x.item);
-
-    if (selectedIdx >= filtered.length) selectedIdx = Math.max(0, filtered.length - 1);
-    if (!filtered.length) {
-      listEl.innerHTML = '<div class="cmdk-empty">无匹配命令</div>';
-      return;
-    }
-
-    // Preserve group ordering
-    const groups = [];
-    const groupMap = new Map();
-    filtered.forEach((it, flatIdx) => {
-      const g = it.group || '快捷操作';
-      if (!groupMap.has(g)) {
-        const arr = [];
-        groupMap.set(g, arr);
-        groups.push([g, arr]);
-      }
-      groupMap.get(g).push({ it, flatIdx });
-    });
-
-    listEl.innerHTML = groups
-      .map(
-        ([gName, entries]) => `
-          <div class="cmdk-group">
-            <div class="cmdk-group-head">${esc(gName)}</div>
-            ${entries
-              .map(({ it, flatIdx }) => {
-                const sel = flatIdx === selectedIdx;
-                const dotCls = it.dot === 'running' ? 'running' : it.dot === 'idle' ? '' : null;
-                const leading =
-                  dotCls !== null
-                    ? `<span class="pulse-dot sq-dot ${dotCls}"></span>`
-                    : it.icon
-                    ? `<span class="cmdk-item-icon">${it.icon}</span>`
-                    : '';
-                const right = it.badge
-                  ? `<span class="cmdk-badge mono">${esc(it.badge)}</span>`
-                  : it.shortcut
-                  ? `<kbd class="cmdk-kbd mono">${esc(it.shortcut)}</kbd>`
-                  : '';
-                return `
-                  <button class="cmdk-item" data-cmdk-idx="${flatIdx}" data-selected="${sel ? 'true' : 'false'}" type="button">
-                    <span class="cmdk-item-left">
-                      ${leading}
-                      <span class="cmdk-item-title">${esc(it.title)}</span>
-                      ${it.subtitle ? `<span class="cmdk-item-sub mono">${esc(it.subtitle)}</span>` : ''}
-                    </span>
-                    ${right}
-                  </button>
-                `;
-              })
-              .join('')}
-          </div>
-        `
-      )
-      .join('');
-
-    const activeEl = listEl.querySelector('.cmdk-item[data-selected="true"]');
-    if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
-  }
-
-  function runSelected(idx = selectedIdx) {
-    const target = filtered[idx];
-    if (!target) return;
-    close();
-    if (typeof target.action === 'function') {
-      target.action();
-    }
-  }
-
-  function open() {
-    openState = true;
-    selectedIdx = 0;
-    input.value = '';
-    backdrop.classList.remove('hidden');
-    render();
-    requestAnimationFrame(() => input.focus());
-  }
-
-  function close() {
-    if (!openState) return;
-    openState = false;
-    backdrop.classList.add('hidden');
-  }
-
-  function toggle() {
-    if (openState) close();
-    else open();
-  }
-
-  input.addEventListener('input', () => {
-    selectedIdx = 0;
-    render();
-  });
-
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (filtered.length) {
-        selectedIdx = (selectedIdx + 1) % filtered.length;
-        render();
-      }
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (filtered.length) {
-        selectedIdx = (selectedIdx - 1 + filtered.length) % filtered.length;
-        render();
-      }
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      runSelected();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    }
-  });
-
-  listEl.addEventListener('mousemove', (e) => {
-    const btn = e.target.closest('.cmdk-item[data-cmdk-idx]');
-    if (!btn) return;
-    const idx = Number(btn.dataset.cmdkIdx);
-    if (idx !== selectedIdx) {
-      selectedIdx = idx;
-      listEl.querySelectorAll('.cmdk-item').forEach((el) => {
-        el.setAttribute('data-selected', Number(el.dataset.cmdkIdx) === selectedIdx ? 'true' : 'false');
-      });
-    }
-  });
-
-  listEl.addEventListener('click', (e) => {
-    const btn = e.target.closest('.cmdk-item[data-cmdk-idx]');
-    if (!btn) return;
-    runSelected(Number(btn.dataset.cmdkIdx));
-  });
-
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      toggle();
-    } else if (e.key === 'Escape' && openState) {
-      e.preventDefault();
-      close();
-    }
-  });
-
-  return { open, close, toggle, isOpen: () => openState };
-}
-
-/* ==================== 4. Floating-UI-Style Collision Positioning ==================== */
+/* ==================== 3. Floating-UI-Style Collision Positioning ==================== */
 
 export function positionFloating(anchor, floating, { offset = 8, padding = 10, align = 'end' } = {}) {
   if (!anchor || !floating) return;
@@ -479,7 +290,7 @@ export function initFloatingTooltips() {
   });
 }
 
-/* ==================== 5. Spring-Gliding Segmented Indicators ==================== */
+/* ==================== 4. Spring-Gliding Segmented Indicators ==================== */
 
 export function syncSegmentedIndicators(root = document) {
   const segs = root.querySelectorAll('.segmented');
