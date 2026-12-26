@@ -1018,7 +1018,7 @@ function renderSettingsView() {
   }
 
   // About & GitHub Auto-Update
-  const appInfo = snap.app || { version: '0.6.2', githubUrl: 'https://github.com/lennox20070514-lang/LLM_Studio' };
+  const appInfo = snap.app || { version: '0.6.3', githubUrl: 'https://github.com/lennox20070514-lang/LLM_Studio' };
   const upd = snap.update || {};
   $('#about-version').textContent = `v${appInfo.version}`;
   $('#link-github').href = appInfo.githubUrl;
