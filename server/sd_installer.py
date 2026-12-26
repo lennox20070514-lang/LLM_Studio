@@ -21,8 +21,10 @@ PINNED_TAG = "master-1288-addada6"
 PINNED_HASH = "addada6"
 
 GITHUB_MIRRORS = [
-    "https://ghfast.top/",
+    "https://gh-proxy.org/",
     "https://gh-proxy.com/",
+    "https://edgeone.gh-proxy.org/",
+    "https://hk.gh-proxy.org/",
     "",
 ]
 
@@ -200,7 +202,7 @@ class SdRuntimeInstaller:
         p1: int,
     ) -> None:
         gh_url = f"https://github.com/leejet/stable-diffusion.cpp/releases/download/{tag}/{filename}"
-        prefixes = GITHUB_MIRRORS if prefer_domestic else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
+        prefixes = GITHUB_MIRRORS if prefer_domestic else ["", *GITHUB_MIRRORS[:-1]]
         urls = [p + gh_url for p in prefixes]
 
         dest.parent.mkdir(parents=True, exist_ok=True)

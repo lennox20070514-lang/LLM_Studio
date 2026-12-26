@@ -408,31 +408,36 @@ function renderDownloadManager() {
           ? `失败：${t.error || ''}`
           : [t.stage || '下载中', sizeInfo, spd].filter(Boolean).join(' · ');
 
+      const tid = escapeHtml(t.id);
+      const tname = escapeHtml(t.name);
+      const safeStatus = escapeHtml(statusText);
+      const pctVal = Math.max(0, Math.min(100, Number(t.pct) || 0));
+
       let rightCtrl = `<span class="badge mono">${t.status === 'done' ? '完成' : t.status === 'cancelled' ? '取消' : '错误'}</span>`;
       if (isActive) {
         rightCtrl = `<div class="dl-task-btns">${
-          canPause ? `<button class="dl-pause-btn" data-pause-dl="${t.id}">暂停</button>` : ''
-        }<button class="dl-cancel-btn" data-cancel-dl="${t.id}">取消</button></div>`;
+          canPause ? `<button class="dl-pause-btn" data-pause-dl="${tid}">暂停</button>` : ''
+        }<button class="dl-cancel-btn" data-cancel-dl="${tid}">取消</button></div>`;
       } else if (isPaused) {
-        rightCtrl = `<div class="dl-task-btns"><button class="dl-pause-btn" data-resume-dl="${t.id}">继续</button><button class="dl-cancel-btn" data-cancel-dl="${t.id}">取消</button></div>`;
+        rightCtrl = `<div class="dl-task-btns"><button class="dl-pause-btn" data-resume-dl="${tid}">继续</button><button class="dl-cancel-btn" data-cancel-dl="${tid}">取消</button></div>`;
       } else if (t.status === 'error' && canPause) {
-        rightCtrl = `<div class="dl-task-btns"><button class="dl-pause-btn" data-resume-dl="${t.id}">重试</button><span class="badge mono">错误</span></div>`;
+        rightCtrl = `<div class="dl-task-btns"><button class="dl-pause-btn" data-resume-dl="${tid}">重试</button><span class="badge mono">错误</span></div>`;
       }
 
       return `
         <div class="dl-task-row">
           <div class="dl-task-top">
-            <span class="dl-task-name" title="${t.name}">${t.name}</span>
+            <span class="dl-task-name" title="${tname}">${tname}</span>
             ${rightCtrl}
           </div>
           ${
             isActive || isPaused
-              ? `<div class="dl-bar"><div class="dl-bar-fill" style="width:${t.pct || 0}%"></div></div>`
+              ? `<div class="dl-bar"><div class="dl-bar-fill" style="width:${pctVal}%"></div></div>`
               : ''
           }
           <div class="dl-task-meta mono">
-            <span>${statusText}</span>
-            ${isActive || isPaused ? `<span>${t.pct || 0}%</span>` : ''}
+            <span>${safeStatus}</span>
+            ${isActive || isPaused ? `<span>${pctVal}%</span>` : ''}
           </div>
         </div>
       `;
@@ -460,7 +465,7 @@ function buildModelCard(m) {
       </span>
     `;
   } else if (m.estMetric) {
-    speedHtml = `<span class="stat-pair mono"><strong>${m.estMetric}</strong></span>`;
+    speedHtml = `<span class="stat-pair mono"><strong>${escapeHtml(m.estMetric)}</strong></span>`;
   }
 
   const badgeHtml = isLoading
@@ -470,11 +475,12 @@ function buildModelCard(m) {
     : '';
 
   const confirmingDel = confirmingDeleteModels.has(m.id);
+  const safeMid = escapeHtml(m.id);
   const card = document.createElement('div');
   card.className = `model-card${isRunning ? ' active' : ''}`;
   card.innerHTML = `
     <div class="model-card-head">
-      <div class="model-name">${m.name}</div>
+      <div class="model-name">${escapeHtml(m.name)}</div>
       ${badgeHtml}
     </div>
     <div class="model-card-bottom">
@@ -486,7 +492,7 @@ function buildModelCard(m) {
         ${speedHtml}
       </div>
       <div class="model-card-actions">
-        <button class="icon-trash ${confirmingDel ? 'confirming' : ''}" data-action="delete" data-id="${m.id}" title="${
+        <button class="icon-trash ${confirmingDel ? 'confirming' : ''}" data-action="delete" data-id="${safeMid}" title="${
           m.imported
             ? confirmingDel
               ? '再点一次移出列表（不删原文件）'
@@ -500,8 +506,8 @@ function buildModelCard(m) {
         </button>
         ${
           isRunning
-            ? `<button class="btn-subtle btn-xs" data-action="stop" data-id="${m.id}">停止</button>`
-            : `<button class="btn-primary btn-xs" data-action="start" data-id="${m.id}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
+            ? `<button class="btn-subtle btn-xs" data-action="stop" data-id="${safeMid}">停止</button>`
+            : `<button class="btn-primary btn-xs" data-action="start" data-id="${safeMid}" ${busyModelId ? 'disabled' : ''}>${isLoading ? '启动中…' : '启用'}</button>`
         }
       </div>
     </div>
@@ -752,6 +758,8 @@ function renderKeysView() {
   snap.keys.forEach((k) => {
     const confirming = confirmingDeleteKeys.has(k.id);
     const isEditing = editingKeyId === k.id;
+    const safeKid = escapeHtml(k.id);
+    const safeKname = escapeHtml(k.name);
     const row = document.createElement('div');
     row.className = 'key-row';
     row.innerHTML = `
@@ -759,19 +767,19 @@ function renderKeysView() {
         <div class="key-title-line">
           ${
             isEditing
-              ? `<input type="text" class="key-rename-input" data-rename-input="${k.id}" value="${k.name.replace(/"/g, '&quot;')}" maxlength="32" />
-                 <button class="icon-pencil active" data-key-action="edit-name" data-id="${k.id}" title="保存" aria-label="保存名称">
+              ? `<input type="text" class="key-rename-input" data-rename-input="${safeKid}" value="${safeKname}" maxlength="32" />
+                 <button class="icon-pencil active" data-key-action="edit-name" data-id="${safeKid}" title="保存" aria-label="保存名称">
                    ${CHECK_SVG}
                  </button>`
-              : `<span class="key-name">${k.name}</span>
-                 <button class="icon-pencil" data-key-action="edit-name" data-id="${k.id}" title="修改名称" aria-label="修改名称">
+              : `<span class="key-name">${safeKname}</span>
+                 <button class="icon-pencil" data-key-action="edit-name" data-id="${safeKid}" title="修改名称" aria-label="修改名称">
                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
                  </button>`
           }
         </div>
         <div class="key-secret-line mono">
-          <button class="icon-copy" data-key-action="copy" data-id="${k.id}" title="复制 Key" aria-label="复制 Key">${COPY_SVG}</button>
-          <span>${maskSecret(k.secret)}</span>
+          <button class="icon-copy" data-key-action="copy" data-id="${safeKid}" title="复制 Key" aria-label="复制 Key">${COPY_SVG}</button>
+          <span>${escapeHtml(maskSecret(k.secret))}</span>
           <span>·</span>
           <span>${k.requests} 次</span>
           <span>·</span>
@@ -779,7 +787,7 @@ function renderKeysView() {
         </div>
       </div>
       <div class="key-actions">
-        <button class="icon-trash ${confirming ? 'confirming' : ''}" data-key-action="delete" data-id="${k.id}" title="${confirming ? '再点一次确认删除' : '删除 Key'}" aria-label="删除 Key">
+        <button class="icon-trash ${confirming ? 'confirming' : ''}" data-key-action="delete" data-id="${safeKid}" title="${confirming ? '再点一次确认删除' : '删除 Key'}" aria-label="删除 Key">
           ${TRASH_SVG}
           ${confirming ? '<span class="trash-confirm-label">确认</span>' : ''}
         </button>
@@ -902,7 +910,7 @@ function renderStatsView() {
       return `
         <div class="dist-item">
           <div class="dist-top">
-            <span class="dist-name">${m.name}</span>
+            <span class="dist-name">${escapeHtml(m.name)}</span>
             <span class="dist-nums mono">${tps} tok/s · KV ${(m.cacheHit * 100).toFixed(0)}% · ${fmtNum(m.tokens)}</span>
           </div>
           <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${pct}%"></div></div>
@@ -918,7 +926,7 @@ function renderStatsView() {
       return `
         <div class="dist-item">
           <div class="dist-top">
-            <span class="dist-name">${k.name}</span>
+            <span class="dist-name">${escapeHtml(k.name)}</span>
             <span class="dist-nums mono">${k.requests} 次 · ${fmtNum(k.tokens)}</span>
           </div>
           <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${pct}%"></div></div>
@@ -953,7 +961,7 @@ function renderSettingsView() {
     ['语音内核', hw.audioRuntime || '未安装']
   ];
   $('#env-hw-list').innerHTML = rows
-    .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${k}</span><span class="mono">${v}</span></div>`)
+    .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${escapeHtml(k)}</span><span class="mono">${escapeHtml(v)}</span></div>`)
     .join('');
 
   $('#env-mirror-list').innerHTML = snap.mirrors
@@ -964,10 +972,10 @@ function renderSettingsView() {
         latText = m.latencyMs < 0 ? '超时' : `${m.latencyMs} ms`;
       }
       return `
-      <div class="mirror-item ${snap.activeMirror === m.id ? 'active' : ''}" data-mirror="${m.id}">
+      <div class="mirror-item ${snap.activeMirror === m.id ? 'active' : ''}" data-mirror="${escapeHtml(m.id)}">
         <div>
-          <div class="mirror-name">${m.name}</div>
-          <div class="mirror-url mono">${m.url}</div>
+          <div class="mirror-name">${escapeHtml(m.name)}</div>
+          <div class="mirror-url mono">${escapeHtml(m.url)}</div>
         </div>
         <span class="badge mono">${latText}</span>
       </div>
@@ -982,7 +990,7 @@ function renderSettingsView() {
   }
 
   // About & GitHub Auto-Update
-  const appInfo = snap.app || { version: '0.2.0', githubUrl: 'https://github.com/lennox20070514-lang/LLM_Studio' };
+  const appInfo = snap.app || { version: '0.6.0', githubUrl: 'https://github.com/lennox20070514-lang/LLM_Studio' };
   const upd = snap.update || {};
   $('#about-version').textContent = `v${appInfo.version}`;
   $('#link-github').href = appInfo.githubUrl;
@@ -1184,11 +1192,11 @@ function renderCatalog() {
 
     const row = document.createElement('div');
     row.className = 'catalog-item';
-    const authorTag = item.author ? `<span class="catalog-author mono">${item.author}</span>` : '';
+    const authorTag = item.author ? `<span class="catalog-author mono">${escapeHtml(item.author)}</span>` : '';
     const qLabel = activeCategory === 'llm' && item.repo ? inferQuantLabel(item) : '';
     const isQuantOpen = openQuantIdx === idx;
     const quantBtn = qLabel
-      ? `<button class="catalog-quant-btn${isQuantOpen ? ' open' : ''}" data-quant-toggle="${idx}" title="切换量化版本">${qLabel} ▾</button>`
+      ? `<button class="catalog-quant-btn${isQuantOpen ? ' open' : ''}" data-quant-toggle="${idx}" title="切换量化版本">${escapeHtml(qLabel)} ▾</button>`
       : '';
 
     let quantDrawerHtml = '';
@@ -1199,7 +1207,7 @@ function renderCatalog() {
         quantDrawerHtml = `<div class="quant-picker-row">${item.quants
           .map(
             (q, qIdx) =>
-              `<button class="quant-opt${q.file === item.file ? ' active' : ''}" data-pick-item="${idx}" data-pick-quant="${qIdx}">${q.quant} · ${q.sizeGb}G</button>`
+              `<button class="quant-opt${q.file === item.file ? ' active' : ''}" data-pick-item="${idx}" data-pick-quant="${qIdx}">${escapeHtml(q.quant)} · ${q.sizeGb}G</button>`
           )
           .join('')}</div>`;
       } else {
@@ -1208,6 +1216,7 @@ function renderCatalog() {
     }
 
     const canDirectDownload = activeCategory === 'llm' || Boolean(item.ready);
+    const safeRepo = item.repo && /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(item.repo) ? item.repo : '';
 
     let actionCtrl = '';
     if (isDownloading) {
@@ -1217,9 +1226,9 @@ function renderCatalog() {
     } else if (installed) {
       actionCtrl = `<span class="badge">已下载</span>`;
     } else if (canDirectDownload) {
-      actionCtrl = `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? dlTask.error : ''}">${isError ? '重试' : '下载'}</button>`;
-    } else if (item.repo) {
-      actionCtrl = `<div class="catalog-manual-wrap"><span class="catalog-manual-tag" title="该仓库未预配一键组合包，请点详情下载后放入本地模型目录">需自配包导入</span><a class="btn-ghost btn-xs link-btn" href="https://hf-mirror.com/${item.repo}" target="_blank" rel="noopener">详情</a></div>`;
+      actionCtrl = `<button class="btn-primary btn-xs" data-download-idx="${idx}" title="${isError ? escapeHtml(dlTask.error) : ''}">${isError ? '重试' : '下载'}</button>`;
+    } else if (safeRepo) {
+      actionCtrl = `<div class="catalog-manual-wrap"><span class="catalog-manual-tag" title="该仓库未预配一键组合包，请点详情下载后放入本地模型目录">需自配包导入</span><a class="btn-ghost btn-xs link-btn" href="https://hf-mirror.com/${safeRepo}" target="_blank" rel="noopener">详情</a></div>`;
     } else {
       actionCtrl = `<span class="catalog-manual-tag">需自配包导入</span>`;
     }
@@ -1228,11 +1237,11 @@ function renderCatalog() {
       <div class="catalog-item-main">
         <div class="catalog-info">
           <div class="catalog-name-row">
-            <div class="catalog-name">${item.name}</div>
+            <div class="catalog-name">${escapeHtml(item.name)}</div>
             ${authorTag}
             ${quantBtn}
           </div>
-          <div class="catalog-meta mono">${sizeStr}约 ${item.vramGb} GB 显存${metric ? ' · ' + metric : ''}</div>
+          <div class="catalog-meta mono">${escapeHtml(sizeStr)}约 ${item.vramGb} GB 显存${metric ? ' · ' + escapeHtml(metric) : ''}</div>
         </div>
         ${actionCtrl}
       </div>
@@ -1271,7 +1280,9 @@ function escapeHtml(s) {
   return String(s || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function fmtBytes(n) {

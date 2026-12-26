@@ -1722,11 +1722,14 @@ class DownloadManager:
         name = bundle["name"]
         raw_url = bundle["archiveUrl"]
         prefer_domestic = mirror_id in ("modelscope", "hf-mirror")
-        prefixes = (
-            ["https://ghfast.top/", "https://gh-proxy.com/", ""]
-            if prefer_domestic
-            else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
-        )
+        gh_mirrors = [
+            "https://gh-proxy.org/",
+            "https://gh-proxy.com/",
+            "https://edgeone.gh-proxy.org/",
+            "https://hk.gh-proxy.org/",
+            "",
+        ]
+        prefixes = gh_mirrors if prefer_domestic else ["", *gh_mirrors[:-1]]
         urls = [p + raw_url for p in prefixes]
         audio_root = dest_dir / "audio"
         extract_dir = audio_root / model_id
@@ -1878,7 +1881,7 @@ class DownloadManager:
                     if member.issym() or member.islnk():
                         continue
                     target_path = (tmp_extract / member.name).resolve()
-                    if not str(target_path).startswith(str(base_resolved)):
+                    if not target_path.is_relative_to(base_resolved):
                         continue
                     if member.isdir():
                         target_path.mkdir(parents=True, exist_ok=True)

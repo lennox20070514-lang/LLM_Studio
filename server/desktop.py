@@ -277,14 +277,38 @@ def main(argv: list[str] | None = None) -> None:
             app, host=host, port=GATEWAY_PORT, log_config=None, access_log=False
         )
         uv_server = uvicorn.Server(config)
-        threading.Thread(target=uv_server.run, daemon=True).start()
+        srv_err: list[str] = []
+
+        def _serve() -> None:
+            try:
+                uv_server.run()
+            except BaseException as exc:
+                srv_err.append(str(exc))
+
+        srv_thread = threading.Thread(target=_serve, daemon=True)
+        srv_thread.start()
         owns_server = True
 
         deadline = time.time() + 15.0
         while time.time() < deadline:
             if _is_server_up():
                 break
+            if not srv_thread.is_alive():
+                break
             time.sleep(0.12)
+
+        if not _is_server_up():
+            msg = (
+                f"本地端口 {GATEWAY_PORT} 启动失败（可能已被其他软件占用）。\n"
+                f"请关闭占用端口 {GATEWAY_PORT} 的程序后重试。"
+            )
+            if srv_err:
+                msg += f"\n\n详情：{srv_err[0]}"
+            try:
+                ctypes.windll.user32.MessageBoxW(0, msg, f"{APP_NAME} 启动失败", 0x10)
+            except Exception:
+                pass
+            return
 
     holder: list = []
     maximized = [False]

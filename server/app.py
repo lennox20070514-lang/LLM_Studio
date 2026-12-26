@@ -20,7 +20,6 @@ from typing import Any, Callable
 import httpx
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -125,13 +124,28 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title=APP_NAME, lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+_ALLOWED_ADMIN_ORIGINS = {
+    f"http://127.0.0.1:{GATEWAY_PORT}",
+    f"http://localhost:{GATEWAY_PORT}",
+}
+_GATEWAY_API_EXACT = {
+    "/api/version",
+    "/api/tags",
+    "/api/ps",
+    "/api/show",
+    "/api/chat",
+    "/api/generate",
+    "/api/embed",
+    "/api/embeddings",
+    "/api/hello",
+    "/api/event_logging/batch",
+}
+MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024
+
+
+def _is_gateway_path(path: str) -> bool:
+    return path.startswith(("/v1/", "/v1beta/")) or path in _GATEWAY_API_EXACT
 
 
 @app.middleware("http")
@@ -140,8 +154,49 @@ async def normalize_and_log(request: Request, call_next):
     path = normalize_provider_path(request.scope.get("path", ""))
     request.scope["path"] = path
 
+    is_gw = _is_gateway_path(path)
+    is_admin_api = path.startswith("/api/") and not is_gw and not path.startswith("/api/outputs/")
+
+    # Handle CORS preflight ONLY for AI gateway routes (never expose admin /api/* cross-origin!)
+    if request.method == "OPTIONS":
+        if is_gw:
+            return JSONResponse(
+                status_code=204,
+                content=None,
+                headers={
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                    "Access-Control-Allow-Headers": "*",
+                },
+            )
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        if origin in _ALLOWED_ADMIN_ORIGINS:
+            return JSONResponse(
+                status_code=204,
+                content=None,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type",
+                },
+            )
+        return JSONResponse(status_code=403, content={"detail": "禁止跨站访问管理接口"})
+
+    # Enforce strict loopback + same-origin isolation on all Admin /api/* endpoints
+    if is_admin_api:
+        client_host = request.client.host if request.client else ""
+        if client_host not in _LOOPBACK_HOSTS:
+            return JSONResponse(status_code=403, content={"detail": "管理后台仅限本机访问"})
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        if origin and origin not in _ALLOWED_ADMIN_ORIGINS:
+            return JSONResponse(status_code=403, content={"detail": "禁止跨站访问管理接口"})
+
     t0 = time.perf_counter()
     resp = await call_next(request)
+    if is_gw:
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Headers"] = "*"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     final_path = request.scope.get("path", "")
     if final_path.startswith(("/v1/", "/v1beta/", "/api/chat", "/api/generate", "/api/embed")):
         if final_path != "/api/chat/stream":
@@ -488,8 +543,7 @@ def api_window_show():
 
 
 class OpenDirReq(BaseModel):
-    target: str = "models"  # models | logs | custom
-    path: str | None = None
+    target: str = "models"  # models | logs
 
 
 @app.post("/api/system/open-dir")
@@ -497,18 +551,20 @@ def api_open_dir(req: OpenDirReq):
     settings = db.get_settings()
     if req.target == "logs":
         p = DATA_DIR / "logs"
-    elif req.target == "custom" and req.path:
-        p = Path(req.path)
-    else:
+    elif req.target == "models":
         base = Path(settings["downloadDir"])
         gguf = base / "gguf"
         p = gguf if gguf.exists() else base
+    else:
+        raise HTTPException(status_code=400, detail="仅支持打开模型或日志目录")
     p.mkdir(parents=True, exist_ok=True)
+    if not p.is_dir():
+        raise HTTPException(status_code=400, detail="目标路径不是有效文件夹")
     try:
-        os.startfile(str(p))
+        os.startfile(str(p.resolve()))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"无法打开目录: {exc}") from exc
-    return {"opened": str(p)}
+    return {"opened": str(p.resolve())}
 
 
 @app.get("/api/logs")
@@ -923,7 +979,10 @@ def api_local_import(req: LocalImportReq):
         if not isinstance(raw, dict):
             continue
         cat = raw.get("category")
+        mid = str(raw.get("id") or "")
         if cat not in FORMAT_HINTS:
+            continue
+        if not mid.startswith("imp-") or any(c in mid for c in ("/", "\\", "..")):
             continue
         if raw.get("ready") is False:
             continue
@@ -1083,7 +1142,7 @@ async def api_quick_generate_image(req: GenerateImageReq):
 def api_get_output_image(filename: str):
     safe = Path(filename).name
     target = (IMAGES_OUT_DIR / safe).resolve()
-    if not str(target).startswith(str(IMAGES_OUT_DIR.resolve())) or not target.is_file():
+    if not target.is_relative_to(IMAGES_OUT_DIR.resolve()) or not target.is_file():
         raise HTTPException(status_code=404)
     return FileResponse(target, media_type="image/png")
 
@@ -1153,7 +1212,7 @@ async def api_quick_generate_video(req: GenerateVideoReq):
 def api_get_output_video(filename: str):
     safe = Path(filename).name
     target = (VIDEOS_OUT_DIR / safe).resolve()
-    if not str(target).startswith(str(VIDEOS_OUT_DIR.resolve())) or not target.is_file():
+    if not target.is_relative_to(VIDEOS_OUT_DIR.resolve()) or not target.is_file():
         raise HTTPException(status_code=404)
     ext = target.suffix.lower()
     media = {
@@ -1221,7 +1280,9 @@ async def api_quick_audio_transcribe(
     file: UploadFile = File(...),
     model: str | None = Form(None),
 ):
-    raw = await file.read()
+    raw = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="音频文件不能超过 100 MB")
     if not raw:
         raise HTTPException(status_code=400, detail="音频文件为空")
     _ensure_running_audio("asr", model)
@@ -1236,7 +1297,7 @@ async def api_quick_audio_transcribe(
 def api_get_output_audio(filename: str):
     safe = Path(filename).name
     target = (AUDIO_OUT_DIR / safe).resolve()
-    if not str(target).startswith(str(AUDIO_OUT_DIR.resolve())) or not target.is_file():
+    if not target.is_relative_to(AUDIO_OUT_DIR.resolve()) or not target.is_file():
         raise HTTPException(status_code=404)
     return FileResponse(target, media_type="audio/wav")
 
@@ -1964,7 +2025,12 @@ async def v1_audio_transcriptions(
     model: str = Form("local"),
 ):
     _authenticate_v1(request)
-    raw = await file.read()
+    raw = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={"error": {"message": "file exceeds 100 MB limit", "type": "invalid_request_error"}},
+        )
     if not raw:
         raise HTTPException(
             status_code=400,
@@ -2391,7 +2457,7 @@ def serve_index():
 @app.get("/{asset_path:path}")
 def serve_asset(asset_path: str):
     target = (WEB_DIR / asset_path).resolve()
-    if not str(target).startswith(str(WEB_DIR.resolve())) or not target.is_file():
+    if not target.is_relative_to(WEB_DIR.resolve()) or not target.is_file():
         raise HTTPException(status_code=404)
     return FileResponse(
         target,

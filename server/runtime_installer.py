@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -15,14 +16,17 @@ from typing import Any
 import httpx
 
 from server.paths import DATA_DIR, LLAMA_DIR, LLAMA_SERVER_BIN
+from server.version import APP_VERSION
 
-USER_AGENT = "LLM-Station/0.1"
+USER_AGENT = f"LLM-Studio/{APP_VERSION}"
 PINNED_RELEASE = "b13435"
 
 # Domestic GitHub release acceleration proxies + official GitHub fallback
 GITHUB_MIRRORS = [
-    "https://ghfast.top/",
+    "https://gh-proxy.org/",
     "https://gh-proxy.com/",
+    "https://edgeone.gh-proxy.org/",
+    "https://hk.gh-proxy.org/",
     "",  # direct github.com
 ]
 
@@ -211,7 +215,7 @@ class RuntimeInstaller:
         pct_end: int,
     ) -> None:
         gh_url = f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{filename}"
-        prefixes = GITHUB_MIRRORS if prefer_domestic else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
+        prefixes = GITHUB_MIRRORS if prefer_domestic else ["", *GITHUB_MIRRORS[:-1]]
         urls = [p + gh_url for p in prefixes]
 
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -394,9 +398,21 @@ class RuntimeInstaller:
                 raise InterruptedError("cancelled")
             self._update_progress(stage="正在解压推理内核…", pct=93, speedMb=0.0)
             LLAMA_DIR.mkdir(parents=True, exist_ok=True)
+            base_resolved = LLAMA_DIR.resolve()
             for zpath in zips:
                 with zipfile.ZipFile(zpath, "r") as zf:
-                    zf.extractall(LLAMA_DIR)
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        # Prevent Zip Slip traversal and skip symlinks
+                        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                            continue
+                        target = (LLAMA_DIR / info.filename).resolve()
+                        if not target.is_relative_to(base_resolved):
+                            continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(info) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
                 zpath.unlink(missing_ok=True)
 
             self._update_progress(stage="正在校验内核…", pct=98)

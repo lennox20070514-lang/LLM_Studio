@@ -21,8 +21,10 @@ PINNED_TAG = "nightly"
 PINNED_ASSET = "sherpa-onnx-nightly-windows-x64-shared.tar.bz2"
 
 GITHUB_MIRRORS = [
-    "https://ghfast.top/",
+    "https://gh-proxy.org/",
     "https://gh-proxy.com/",
+    "https://edgeone.gh-proxy.org/",
+    "https://hk.gh-proxy.org/",
     "",
 ]
 
@@ -176,7 +178,7 @@ class AudioRuntimeInstaller:
                 raise InterruptedError("cancelled")
             gh_url = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/{tag}/{fname}"
             prefer_domestic = active_mirror in ("modelscope", "hf-mirror")
-            prefixes = GITHUB_MIRRORS if prefer_domestic else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
+            prefixes = GITHUB_MIRRORS if prefer_domestic else ["", *GITHUB_MIRRORS[:-1]]
             urls = [p + gh_url for p in prefixes]
 
             self._update_progress(stage=f"下载 {fname}…", pct=4)

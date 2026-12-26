@@ -20,8 +20,10 @@ from server.version import APP_NAME, APP_VERSION, GITHUB_REPO
 
 USER_AGENT = f"LLM-Studio/{APP_VERSION}"
 GITHUB_MIRRORS = [
-    "https://ghfast.top/",
+    "https://gh-proxy.org/",
     "https://gh-proxy.com/",
+    "https://edgeone.gh-proxy.org/",
+    "https://hk.gh-proxy.org/",
     "",
 ]
 
@@ -164,7 +166,7 @@ class AppUpdater:
         upd_dir.mkdir(parents=True, exist_ok=True)
         new_exe = upd_dir / f"{APP_NAME}.new.exe"
         try:
-            prefixes = GITHUB_MIRRORS if prefer_domestic else ["", "https://ghfast.top/", "https://gh-proxy.com/"]
+            prefixes = GITHUB_MIRRORS if prefer_domestic else ["", *GITHUB_MIRRORS[:-1]]
             chosen = None
             for p in prefixes:
                 if self._cancel_evt.is_set():
@@ -227,17 +229,19 @@ class AppUpdater:
 
             cur_exe = Path(sys.executable).resolve()
             bat = upd_dir / "apply_update.bat"
+            bat_new = str(new_exe).replace("%", "%%")
+            bat_cur = str(cur_exe).replace("%", "%%")
             bat.write_text(
                 "\r\n".join(
                     [
                         "@echo off",
                         "chcp 65001 >nul",
                         "for /L %%i in (1,1,15) do (",
-                        f'  move /y "{new_exe}" "{cur_exe}" >nul 2>nul && goto :done',
+                        f'  move /y "{bat_new}" "{bat_cur}" >nul 2>nul && goto :done',
                         "  timeout /t 1 /nobreak >nul",
                         ")",
                         ":done",
-                        f'start "" "{cur_exe}"',
+                        f'start "" "{bat_cur}"',
                         'del "%~f0"',
                     ]
                 ),
