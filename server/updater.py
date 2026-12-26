@@ -58,6 +58,82 @@ def _get_with_proxy_fallback(url: str, timeout: float = 8.0) -> httpx.Response:
     raise last_exc or RuntimeError("无法连接 GitHub")
 
 
+def _discover_latest_tag() -> tuple[str | None, bool]:
+    """Discover latest release tag WITHOUT hitting rate-limited api.github.com (immune to 403).
+
+    Returns (tag_with_prefix_or_none, found_any_release).
+    """
+    atom_url = f"https://github.com/{GITHUB_REPO}/releases.atom"
+    tag_re = re.compile(r"/releases/tag/([^\"'<>\s/?#]+)")
+
+    # 1. Fast domestic mirror Atom feeds (works in China with NO VPN and zero API rate limit)
+    for pref in GITHUB_MIRRORS[:-1]:
+        try:
+            with httpx.Client(timeout=6.0, follow_redirects=True, trust_env=False) as client:
+                r = client.get(pref + atom_url, headers={"User-Agent": USER_AGENT})
+            if r.status_code == 200 and "<feed" in r.text:
+                m = tag_re.search(r.text)
+                if m:
+                    return m.group(1), True
+                if "<entry" not in r.text:
+                    return None, False
+        except Exception:
+            continue
+
+    # 2. Direct / system-proxy GitHub Atom feed & /releases/latest redirect (also zero API rate limit)
+    for web_url in (atom_url, f"https://github.com/{GITHUB_REPO}/releases/latest"):
+        try:
+            r = _get_with_proxy_fallback(web_url, timeout=8.0)
+            if r.status_code == 200:
+                m_url = tag_re.search(str(r.url))
+                if m_url:
+                    return m_url.group(1), True
+                m_body = tag_re.search(r.text)
+                if m_body:
+                    return m_body.group(1), True
+                if "<feed" in r.text and "<entry" not in r.text:
+                    return None, False
+        except Exception:
+            continue
+
+    raise RuntimeError("无法连接更新源，请检查网络后重试")
+
+
+def _resolve_release_assets(tag: str) -> tuple[str | None, str | None]:
+    """Resolve .exe and SHA256SUMS.txt URLs for a release tag without using api.github.com."""
+    dl_base = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}"
+
+    # 1. Try GitHub's rate-limit-free expanded_assets HTML fragment
+    try:
+        r = _get_with_proxy_fallback(
+            f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}", timeout=6.0
+        )
+        if r.status_code == 200:
+            exes = re.findall(rf"/releases/download/{re.escape(tag)}/([^\"'<>]+\.exe)", r.text, flags=re.IGNORECASE)
+            shas = re.findall(rf"/releases/download/{re.escape(tag)}/([^\"'<>]*sha256[^\"'<>]*)", r.text, flags=re.IGNORECASE)
+            if exes:
+                exe_url = f"{dl_base}/{exes[0]}"
+                sha_url = f"{dl_base}/{shas[0]}" if shas else f"{dl_base}/SHA256SUMS.txt"
+                return exe_url, sha_url
+    except Exception:
+        pass
+
+    # 2. Probe deterministic CI asset names through domestic mirrors (works completely without VPN)
+    for exe_name in ("LLM.Studio.exe", "LLM%20Studio.exe"):
+        cand_raw = f"{dl_base}/{exe_name}"
+        for pref in GITHUB_MIRRORS:
+            try:
+                kw: dict[str, Any] = {"trust_env": False} if pref else {}
+                with httpx.Client(timeout=6.0, follow_redirects=True, **kw) as client:
+                    r = client.head(pref + cand_raw, headers={"User-Agent": USER_AGENT})
+                if r.status_code in (200, 206, 302):
+                    return cand_raw, f"{dl_base}/SHA256SUMS.txt"
+            except Exception:
+                continue
+
+    return None, None
+
+
 class AppUpdater:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -89,10 +165,8 @@ class AppUpdater:
     def check(self) -> dict[str, Any]:
         self._update(status="checking", error=None)
         try:
-            r = _get_with_proxy_fallback(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", timeout=8.0
-            )
-            if r.status_code == 404:
+            raw_tag, has_rel = _discover_latest_tag()
+            if not has_rel or not raw_tag:
                 self._update(
                     status="idle",
                     latestVersion=APP_VERSION,
@@ -102,30 +176,23 @@ class AppUpdater:
                     error=None,
                 )
                 return self.get_status()
-            if r.status_code != 200:
-                raise RuntimeError(f"GitHub API HTTP {r.status_code}")
 
-            rel = r.json()
-            tag = str(rel.get("tag_name") or "").lstrip("vV")
-            assets = rel.get("assets") or []
-            exe_asset = next(
-                (a for a in assets if str(a.get("name", "")).lower().endswith(".exe")),
-                None,
-            )
-            sha_asset = next(
-                (a for a in assets if "sha256" in str(a.get("name", "")).lower()),
-                None,
-            )
-            has_upd = bool(tag and is_newer(tag, APP_VERSION) and exe_asset)
+            tag_ver = raw_tag.lstrip("vV")
+            dl_url: str | None = None
+            sha_url: str | None = None
+            if is_newer(tag_ver, APP_VERSION):
+                dl_url, sha_url = _resolve_release_assets(raw_tag)
+
+            has_upd = bool(tag_ver and is_newer(tag_ver, APP_VERSION) and dl_url)
             self._update(
                 status="ready" if has_upd else "idle",
-                latestVersion=tag or APP_VERSION,
+                latestVersion=tag_ver or APP_VERSION,
                 hasUpdate=has_upd,
                 noRelease=False,
-                releaseUrl=rel.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases",
-                downloadUrl=exe_asset.get("browser_download_url") if exe_asset else None,
-                sha256Url=sha_asset.get("browser_download_url") if sha_asset else None,
-                notes=(rel.get("body") or "")[:600],
+                releaseUrl=f"https://github.com/{GITHUB_REPO}/releases/tag/{raw_tag}",
+                downloadUrl=dl_url,
+                sha256Url=sha_url,
+                notes="",
                 checkedAt=int(time.time()),
                 error=None,
             )
@@ -167,17 +234,21 @@ class AppUpdater:
         new_exe = upd_dir / f"{APP_NAME}.new.exe"
         try:
             prefixes = GITHUB_MIRRORS if prefer_domestic else ["", *GITHUB_MIRRORS[:-1]]
+            direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             chosen = None
+            chosen_opener = urllib.request.urlopen
             for p in prefixes:
                 if self._cancel_evt.is_set():
                     raise InterruptedError("cancelled")
+                open_fn = direct_opener.open if p else urllib.request.urlopen
                 try:
                     req = urllib.request.Request(
                         p + dl_url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
                     )
-                    with urllib.request.urlopen(req, timeout=15) as resp:
+                    with open_fn(req, timeout=15) as resp:
                         if resp.status in (200, 206):
                             chosen = p + dl_url
+                            chosen_opener = open_fn
                             break
                 except Exception:
                     continue
@@ -187,7 +258,7 @@ class AppUpdater:
             t0 = time.time()
             done = 0
             req = urllib.request.Request(chosen, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=60) as resp, open(new_exe, "wb") as f:
+            with chosen_opener(req, timeout=60) as resp, open(new_exe, "wb") as f:
                 total = int(resp.headers.get("Content-Length") or 0)
                 while True:
                     if self._cancel_evt.is_set():
@@ -201,12 +272,24 @@ class AppUpdater:
                     spd = done / max(time.time() - t0, 0.1) / (1024**2)
                     self._update(pct=pct, speedMb=round(spd, 2))
 
-            # Optional SHA256 verification
+            # Optional SHA256 verification (supports domestic mirrors without VPN)
             if sha_url:
                 try:
-                    r = _get_with_proxy_fallback(sha_url, timeout=10.0)
-                    if r.status_code == 200:
-                        m = re.search(r"\b([0-9a-fA-F]{64})\b", r.text)
+                    sha_text = ""
+                    for p in prefixes:
+                        try:
+                            if p:
+                                with httpx.Client(timeout=8.0, follow_redirects=True, trust_env=False) as client:
+                                    r = client.get(p + sha_url, headers={"User-Agent": USER_AGENT})
+                            else:
+                                r = _get_with_proxy_fallback(sha_url, timeout=8.0)
+                            if r.status_code == 200 and r.text:
+                                sha_text = r.text
+                                break
+                        except Exception:
+                            continue
+                    if sha_text:
+                        m = re.search(r"\b([0-9a-fA-F]{64})\b", sha_text)
                         if m:
                             expected = m.group(1).lower()
                             h = hashlib.sha256()
