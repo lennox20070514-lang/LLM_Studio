@@ -14,7 +14,16 @@ from pathlib import Path
 import httpx
 import uvicorn
 
-from server.app import GATEWAY_PORT, app, audio_runtime, db, register_window_activator, runtime, sd_runtime
+from server.app import (
+    GATEWAY_PORT,
+    app,
+    audio_runtime,
+    db,
+    register_tray_disposer,
+    register_window_activator,
+    runtime,
+    sd_runtime,
+)
 from server.hardware import warm_hardware_cache_async
 from server.paths import DATA_DIR, FROZEN, ICON_FILE, WEB_DIR, WEBVIEW_PROFILE
 from server.tray_menu import ModernTrayMenu
@@ -492,6 +501,7 @@ def main(argv: list[str] | None = None) -> None:
         os._exit(0)
 
     register_window_activator(show_from_tray)
+    register_tray_disposer(dispose_tray)
 
     class WindowApi:
         def minimize(self) -> None:

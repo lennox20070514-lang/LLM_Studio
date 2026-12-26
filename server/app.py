@@ -93,11 +93,17 @@ _last_evicted_llm_id: str | None = None
 _swap_lock = asyncio.Lock()
 
 _window_activator: Callable[[], bool] | None = None
+_tray_disposer: Callable[[], None] | None = None
 
 
 def register_window_activator(cb: Callable[[], bool]) -> None:
     global _window_activator
     _window_activator = cb
+
+
+def register_tray_disposer(cb: Callable[[], None]) -> None:
+    global _tray_disposer
+    _tray_disposer = cb
 
 
 def _log_gateway(method: str, path: str, status: int, ms: float, note: str = "") -> None:
@@ -605,9 +611,19 @@ def api_apply_update():
     settings = db.get_settings()
     prefer_domestic = settings["activeMirror"] in ("modelscope", "hf-mirror")
     try:
+        def _stop_for_update() -> None:
+            runtime.stop()
+            sd_runtime.stop()
+            audio_runtime.stop()
+            if _tray_disposer is not None:
+                try:
+                    _tray_disposer()
+                except Exception:
+                    pass
+
         st = updater.start_update(
             prefer_domestic=prefer_domestic,
-            stop_runtime_cb=lambda: (runtime.stop(), sd_runtime.stop(), audio_runtime.stop()),
+            stop_runtime_cb=_stop_for_update,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
